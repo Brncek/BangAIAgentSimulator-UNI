@@ -9,6 +9,8 @@ namespace BangSimulatorLib.Game
     {
         private Stack<Card> deck;
         private List<Card> discardPile;
+        private readonly HashSet<Card> originalCards = new(ReferenceEqualityComparer.Instance);
+        private readonly HashSet<Card> seenCards = new(ReferenceEqualityComparer.Instance);
 
         public static int MemSize { get; private set; }
 
@@ -39,10 +41,10 @@ namespace BangSimulatorLib.Game
             discardPile = [];
             PlayerToPlayerBang = new int[pCount, pCount];
 
-            Reset();
+            Reset(trackIntegrity: false);
         }
 
-        public void Reset()
+        public void Reset(bool trackIntegrity = true)
         {
             discardPile.Clear();
             deck.Clear();
@@ -57,7 +59,38 @@ namespace BangSimulatorLib.Game
             }
 
             discardPile = getDeck();
+            originalCards.Clear();
+            seenCards.Clear();
+            if (trackIntegrity)
+                originalCards.UnionWith(discardPile);
             ShuffleFromDiscard();
+        }
+
+        internal string? CardIntegrityIssue(IEnumerable<Player> players)
+        {
+            seenCards.Clear();
+            string? CheckZone(IEnumerable<Card> cards, string zone)
+            {
+                foreach (var card in cards)
+                {
+                    if (!originalCards.Contains(card))
+                        return $"Karta mimo pôvodného balíčka: {card} ({zone}).";
+                    if (!seenCards.Add(card))
+                        return $"Tá istá karta je evidovaná viackrát: {card} ({zone}).";
+                }
+                return null;
+            }
+
+            var issue = CheckZone(deck, "balíček") ?? CheckZone(discardPile, "odhadzovací balík");
+            if (issue != null) return issue;
+            foreach (var player in players)
+            {
+                issue = CheckZone(player.Hand, $"ruka P{player.Id + 1}")
+                    ?? CheckZone(player.CardsInPlay, $"stôl P{player.Id + 1}");
+                if (issue != null) return issue;
+            }
+            return seenCards.Count == originalCards.Count
+                ? null : $"V herných zónach chýba {originalCards.Count - seenCards.Count} kariet.";
         }
 
         public Card DrawCard()

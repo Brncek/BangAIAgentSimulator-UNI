@@ -9,6 +9,10 @@ namespace BangSimulatorLib.Agent
 
         public AgentAction Step(GameInfo gameInfo);
 
+        public PpoVerification? GetPpoVerification() => null;
+
+        public void SetVerificationEnabled(bool enabled) { }
+
         public void GameOver(PlayerRole winingRole);
 
         public void Reset();

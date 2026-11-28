@@ -107,7 +107,7 @@ namespace BangSimulatorGui
             lastGame = new GameEngine(players.ToArray()!);
             lastResults = [];
 
-            var agentsSetInfo = GetPlayerSettings();
+            var agentsSetInfo = GetPlayerSettings().Where(s => s.Role != AgentRole.NONE).ToArray();
 
             Action saveA = () =>
             {
@@ -131,7 +131,7 @@ namespace BangSimulatorGui
             agentSettings.ForEach(a => a.DisableEdit(false, false));
 
             var agents = lastGame!.Players.Select(p => p.Agent).ToArray();
-            var agentsSetInfo = GetPlayerSettings();
+            var agentsSetInfo = GetPlayerSettings().Where(s => s.Role != AgentRole.NONE).ToArray();
 
             for (int i  = 0; i < agents.Count(); i++)
             {
@@ -168,6 +168,7 @@ namespace BangSimulatorGui
 
             Stop_BT.IsEnabled = true;
             Continue_BT.IsEnabled = true;
+            RunVerificationCheck.IsEnabled = true;
 
             agentSettings.ForEach(a => a.DisableEdit(false, true));
         }
@@ -325,6 +326,7 @@ namespace BangSimulatorGui
             }
 
             settings.AvgLen = avgLen;
+            settings.RunVerification = RunVerificationCheck.IsChecked == true;
 
             return true;
         }
@@ -364,6 +366,9 @@ namespace BangSimulatorGui
         private void RunGames(int roundsCount, int avgLen, Action? SetSaveAgents = null)
         {
             stopSim = false;
+            var game = lastGame!;
+            game.RunVerification = settings.RunVerification;
+            RunVerificationCheck.IsEnabled = false;
 
             int runnedBeforeCount = lastResults.Count;
 
@@ -381,7 +386,7 @@ namespace BangSimulatorGui
 
                         for (int i = 0; i < roundsCount; i++)
                         {
-                            lastResults.Add(lastGame!.Play());
+                            lastResults.Add(game.Play());
 
                             SetProgress(i + 1 + runnedBeforeCount, roundsCount + runnedBeforeCount);
 
@@ -422,6 +427,16 @@ namespace BangSimulatorGui
                     WriteLnToTerminal($"Bandits wins: {winResoults.BanditWins:F2}%");
                     WriteLnToTerminal($"Renegade wins: {winResoults.RenegadeWins:F2}%");
 
+                    var verification = StatisticsEngine.VerificationStats(lastResults);
+                    if (verification.AverageHandSize is double handSize)
+                        WriteLnToTerminal($"Average hand size: {handSize:F2} ({verification.HandSamples:N0} living-player samples at turn start)");
+                    WriteLnToTerminal($"Deputy BANG! plays targeting the sheriff: {verification.DeputyBangsAtSheriff} ({verification.GamesWithDeputy} games with a deputy)");
+                    if (lastResults.Any(g => g.Verification.Enabled))
+                    {
+                        var audited = StatisticsEngine.VerificationStats(lastResults.Where(g => g.Verification.Enabled));
+                        WriteLnToTerminal($"Games ended on the sheriff's death turn: {audited.EndedOnSheriffDeath}/{audited.SheriffDeaths} audited sheriff deaths");
+                    }
+
                     var timespan = new TimeSpan(elapsedTicks);
 
                     WriteLnToTerminal($"Time elapsed {timespan.ToString(@"hh\:mm\:ss")}");
@@ -460,6 +475,7 @@ namespace BangSimulatorGui
                 {
                     App.Current.Dispatcher.Invoke(new Action(() =>
                     {
+                        DoneActions();
                         WriteLnToTerminal(e.ToString());
 
                         WriteLnToTerminal("=-=-=-=-=-=-=-=-=-=-=-=-=");
@@ -478,6 +494,8 @@ namespace BangSimulatorGui
         {
             StatisticsPanel.Children.Clear();
             savableGraphs.Clear();
+            AddVerificationPanel(resoults);
+            AddBehaviorGraphs(resoults);
 
             StackPanel bangsCounts = new StackPanel()
             {
@@ -599,6 +617,153 @@ namespace BangSimulatorGui
             StatisticsPanel.Children.Add(rewardStats);
 
             //TODO: last deck memory
+        }
+
+        private void AddVerificationPanel(List<GameResoult> results)
+        {
+            var content = new StackPanel { Margin = new Thickness(8) };
+            StatisticsPanel.Children.Add(new GroupBox
+            {
+                Header = "Overenie pravidiel",
+                Content = content,
+                Margin = new Thickness(5)
+            });
+            int audited = results.Count(g => g.Verification.Enabled);
+            content.Children.Add(new TextBlock
+            {
+                Text = audited == 0
+                    ? "Kontroly boli vypnuté vo všetkých odohraných hrách."
+                    : $"Hry s kontrolami: {audited:N0} z {results.Count:N0}.",
+                Margin = new Thickness(0, 0, 0, 6)
+            });
+            if (audited == 0)
+                return;
+
+            var rules = new (RuleCheck Check, string Label)[]
+            {
+                (RuleCheck.OpeningHands, "Reset a úvodné rozdanie"),
+                (RuleCheck.SheriffStarts, "Prvý ťah má šerif"),
+                (RuleCheck.DeckIntegrity, "Každá karta je práve v jednej zóne"),
+                (RuleCheck.AfterDynamite, "Nasledujúci hráč po smrti na dynamit"),
+                (RuleCheck.AfterDuel, "Nasledujúci hráč po smrti v dueli"),
+                (RuleCheck.BangTargets, "Ciele Bang"),
+                (RuleCheck.BangTargetsAfterDeath, "Ciele Bang po vyradení hráča"),
+                (RuleCheck.DuelTargets, "Ciele Duelu"),
+                (RuleCheck.DuelEmptyHand, "Duel proti hráčovi s prázdnou rukou"),
+                (RuleCheck.JailTargets, "Ciele Väzenia"),
+                (RuleCheck.JailEmptyHand, "Väzenie proti hráčovi s prázdnou rukou"),
+                (RuleCheck.DynamiteTargets, "Cieľ Dynamitu"),
+                (RuleCheck.CatBalouTargets, "Ciele Cat Balou"),
+                (RuleCheck.PanicTargets, "Ciele Paniky"),
+                (RuleCheck.PanicTableOnly, "Panika proti hráčovi s kartami iba na stole"),
+                (RuleCheck.AreaAttackTargets, "Gatling a Indiáni vynechajú hráča na ťahu"),
+                (RuleCheck.SheriffDeath, "Koniec hry v ťahu smrti šerifa"),
+                (RuleCheck.SheriffPenalty, "Šerif pri zabití pomocníka stratí karty"),
+                (RuleCheck.BanditBounty, "Za zabitie banditu sa ťahajú tri karty")
+            };
+            content.Children.Add(BuildVerificationTable(results, rules));
+
+            var ppo = new StackPanel { Margin = new Thickness(6) };
+            long evalCases = results.Sum(g => g.Verification.Checks.TryGetValue(RuleCheck.PpoEvaluation, out var check)
+                ? check.Cases : 0);
+            string evalWrites = evalCases > 0
+                ? $"{results.Sum(g => g.Verification.PpoEvaluationWrites):N0} ({evalCases:N0} kontrol)"
+                : "neoverené";
+            ppo.Children.Add(new TextBlock
+            {
+                Text = $"Zápisy do tréningového buffera počas evaluácie: {evalWrites}",
+                Margin = new Thickness(0, 0, 0, 6)
+            });
+            ppo.Children.Add(BuildVerificationTable(results,
+            [
+                (RuleCheck.PpoEvaluation, "Evaluácia izoluje tréningový buffer"),
+                (RuleCheck.PpoContinuingGae, "GAE uprostred hry používa hodnotu ďalšieho stavu"),
+                (RuleCheck.PpoTerminalGae, "Cieľ GAE na konci hry je samotná odmena")
+            ]));
+            content.Children.Add(new GroupBox
+            {
+                Header = "PPO",
+                Content = ppo,
+                Margin = new Thickness(0, 8, 0, 0)
+            });
+        }
+
+        private void AddBehaviorGraphs(List<GameResoult> results)
+        {
+            var stats = StatisticsEngine.VerificationStats(results);
+            string mean = stats.AverageHandSize is double value ? value.ToString("F2") : "bez vzoriek";
+            StatisticsPanel.Children.Add(new TextBlock
+            {
+                Text = $"Priemerná ruka: {mean} kariet ({stats.HandSamples:N0} vzoriek). "
+                    + $"Pomocník zahral Bang na šerifa {stats.DeputyBangsAtSheriff:N0}× v sérii s {stats.GamesWithDeputy:N0} hrami s pomocníkom.",
+                Margin = new Thickness(10, 5, 10, 0)
+            });
+            var handSizes = new LineGraph("Priemerný počet kariet na ruke podľa hry",
+                results.Select(g => g.HandCardSamples > 0 ? (float)((double)g.HandCardTotal / g.HandCardSamples) : float.NaN).ToArray(),
+                "Average hand size");
+            var deputyBangs = new LineGraph("Bangy pomocníka na šerifa podľa hry",
+                results.Select(g => (float)g.DeputyBangsAtSheriff).ToArray(), "Deputy BANGs at sheriff");
+            savableGraphs.Add(handSizes);
+            savableGraphs.Add(deputyBangs);
+            var graphs = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
+            graphs.Children.Add(handSizes);
+            graphs.Children.Add(deputyBangs);
+            StatisticsPanel.Children.Add(graphs);
+        }
+
+        private sealed record VerificationRow(string Rule, string Cases, string Violations, string Status, string FirstFailure);
+
+        private static DataGrid BuildVerificationTable(
+            List<GameResoult> results, IEnumerable<(RuleCheck Check, string Label)> rules)
+        {
+            var rows = new List<VerificationRow>();
+            foreach (var (check, label) in rules)
+            {
+                long cases = 0;
+                long violations = 0;
+                string? first = null;
+                for (int i = 0; i < results.Count; i++)
+                {
+                    if (!results[i].Verification.Checks.TryGetValue(check, out var measurement))
+                        continue;
+                    cases += measurement.Cases;
+                    violations += measurement.Violations;
+                    if (first == null && measurement.Violations > 0)
+                    {
+                        string turnText = measurement.FirstFailureTurn is int turn ? $", ťah {turn}" : "";
+                        first = $"Hra {i + 1}{turnText}: {measurement.FirstFailure}";
+                    }
+                }
+                string status = cases == 0 ? "Neoverené" : violations == 0 ? "V poriadku" : "Porušenie";
+                rows.Add(new VerificationRow(label, cases.ToString("N0"), violations.ToString("N0"), status, first ?? ""));
+            }
+
+            var grid = new DataGrid
+            {
+                ItemsSource = rows,
+                AutoGenerateColumns = false,
+                CanUserAddRows = false,
+                CanUserDeleteRows = false,
+                CanUserSortColumns = false,
+                IsReadOnly = true,
+                HeadersVisibility = DataGridHeadersVisibility.Column
+            };
+            var wrap = new Style(typeof(TextBlock));
+            wrap.Setters.Add(new Setter(TextBlock.TextWrappingProperty, TextWrapping.Wrap));
+            foreach (var (header, property, width) in new (string, string, int)[]
+            {
+                ("Kontrola", nameof(VerificationRow.Rule), 315),
+                ("Prípady", nameof(VerificationRow.Cases), 85),
+                ("Porušenia", nameof(VerificationRow.Violations), 85),
+                ("Stav", nameof(VerificationRow.Status), 105),
+                ("Prvé porušenie", nameof(VerificationRow.FirstFailure), 390)
+            })
+            {
+                var column = new DataGridTextColumn { Header = header, Binding = new Binding(property), Width = width };
+                column.ElementStyle = wrap;
+                grid.Columns.Add(column);
+            }
+            return grid;
         }
 
         private void Save_termina_BT(object sender, RoutedEventArgs e)
@@ -756,6 +921,7 @@ namespace BangSimulatorGui
                 MemLimitBox.Text = $"{settings.MemLimit}";
                 RndSeedBox.Text = $"{settings.RndSeed}";
                 AVGLenBox.Text = $"{settings.AvgLen}";
+                RunVerificationCheck.IsChecked = settings.RunVerification;
 
                 for(int i = 0; i < agentSettings.Count(); i++)
                 {

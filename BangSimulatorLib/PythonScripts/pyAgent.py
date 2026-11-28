@@ -65,6 +65,7 @@ class RolloutBuffer:
         self.dones     = np.zeros(BUFFER_SIZE,               dtype=np.float32)
         self.masks     = np.zeros((BUFFER_SIZE, n_actions),  dtype=bool)
         self.pos = 0
+        self.total_writes = 0
 
     def add(self, obs, action, log_prob, value, reward, done, mask):
 
@@ -79,6 +80,7 @@ class RolloutBuffer:
         self.dones[self.pos]     = done
         self.masks[self.pos]     = mask
         self.pos += 1
+        self.total_writes += 1
 
     def is_ready(self) -> bool:
         return self.pos >= BUFFER_SIZE
@@ -129,6 +131,8 @@ class pyAgent:
         self._save_path      = None   # set by Save()
         self._load_path      = None   # remembered for lazy load
         self._last_reward_avg = 0.0   # best rolling-avg seen so far
+        self._verification = [0] * 7
+        self._verification_enabled = True
 
     # ── lazy init ─────────────────────────────────────────────────────────────
 
@@ -148,6 +152,7 @@ class pyAgent:
     # ── IAgent interface ──────────────────────────────────────────────────────
 
     def Step(self, gameInfo: dict) -> list:
+        eval_before = self._evaluation_baseline()
         # Use C#-built embedded state and action mask directly.
         # embededState  – float[] from GameInfo.Encode()
         # embededCardMask – float[] from GameInfo.BuildMask() (1.0 = allowed)
@@ -167,12 +172,7 @@ class pyAgent:
                              reward=0.0, done=False, mask=prev_mask)
             self._pending = None
             if self._buffer.is_ready():
-                # obs is the successor of the last buffered action. Evaluate it
-                # before updating, then select the new action with the new policy.
-                with torch.no_grad():
-                    _, next_value = self._policy(torch.from_numpy(obs).unsqueeze(0),
-                                                 torch.from_numpy(mask).unsqueeze(0))
-                self._update(bootstrap_value=next_value.item())
+                self._update(next_state=(obs, mask))
 
         # Select action
         with torch.no_grad():
@@ -192,11 +192,13 @@ class pyAgent:
         # Return MaskedActionIndex (index 2) so C# calls GameInfo.DecodeAction()
         # Format expected by PythonAgentResponse: [Type, TargetId, MaskedActionIndex, Rewards]
         # Type and TargetId are ignored by C# when MaskedActionIndex != -1
-        return [0, 0, flat_action, [0.0]]
+        self._record_evaluation(eval_before)
+        return [0, 0, flat_action, [0.0], []]
 
     def GameOver(self, winningRole: int):
         if self._my_role == -1:
             return
+        eval_before = self._evaluation_baseline()
 
         my_team_won = (
             winningRole == self._my_role
@@ -213,7 +215,7 @@ class pyAgent:
                              reward=reward, done=True, mask=prev_mask)
             self._pending = None
             if self._buffer.is_ready():
-                self._update(bootstrap_value=0.0)
+                self._update()
 
         # Auto-save: only when save path was set and rolling avg improved
         if self._save_path:
@@ -226,6 +228,27 @@ class pyAgent:
                     torch.save(self._policy.state_dict(), self._save_path)
                 except Exception:
                     print(f"[PPO] autosaved model Failed to {self._save_path}")
+        self._record_evaluation(eval_before)
+
+    def _buffer_counters(self):
+        if self._buffer is None:
+            return (0, 0, self._update_count)
+        return (self._buffer.total_writes, self._buffer.pos, self._update_count)
+
+    def _evaluation_baseline(self):
+        return self._buffer_counters() if self._verification_enabled and self._is_eval else None
+
+    def _record_evaluation(self, before):
+        if before is None:
+            return
+        after = self._buffer_counters()
+        self._verification[0] += 1
+        self._verification[1] += int(after != before or self._pending is not None)
+        self._verification[2] += after[0] - before[0]
+
+    def Verification(self):
+        # Matches PythonAgent.GetPpoVerification. Counts describe just this game.
+        return list(self._verification)
 
     def _interrupt_rollout(self):
         # The pending state's value is the successor value of the last committed
@@ -236,9 +259,11 @@ class pyAgent:
                 self._cutoffs.setdefault(last, self._pending[3])
         self._pending = None
 
-    def Reset(self):
+    def Reset(self, verification_enabled=True):
         self._interrupt_rollout()
         self._my_role = -1
+        self._verification_enabled = verification_enabled
+        self._verification = [0] * 7
 
     def Rewards(self) -> list:
         return self._rewards if self._rewards else [0.0]
@@ -271,8 +296,15 @@ class pyAgent:
 
     # ── PPO update ────────────────────────────────────────────────────────────
 
-    def _update(self, bootstrap_value):
+    def _update(self, next_state=None):
         n = self._buffer.pos
+        bootstrap_value = 0.0
+        if next_state is not None:
+            obs, mask = next_state
+            with torch.no_grad():
+                _, value = self._policy(torch.from_numpy(obs).unsqueeze(0),
+                                        torch.from_numpy(mask).unsqueeze(0))
+            bootstrap_value = value.item()
 
         obs_np     = self._buffer.obs[:n]
         actions_np = self._buffer.actions[:n]
@@ -284,6 +316,13 @@ class pyAgent:
 
         advantages, returns = compute_gae(rewards_np, values_np, dones_np,
                                           bootstrap_value, self._cutoffs)
+        if self._verification_enabled:
+            terminal = bool(dones_np[-1])
+            check_index = 5 if terminal else 3
+            expected = float(rewards_np[-1]) + (0.0 if terminal else GAMMA * bootstrap_value)
+            matches = terminal == (next_state is None) and np.isclose(returns[-1], expected, atol=1e-6, rtol=1e-5)
+            self._verification[check_index] += 1
+            self._verification[check_index + 1] += int(not matches)
         advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
 
         obs_t     = torch.FloatTensor(obs_np)

@@ -14,7 +14,15 @@ namespace BangSimulatorLib.Agent.Model
 
         public int PlayerHelth { get; set; } = 0;
 
-        // Indexed by seat id. A role becomes public only after elimination.
+        public int SelfPlayerId { get; set; } = -1;
+        // Fixed clockwise seat order for this game. Entries are stable player IDs.
+        public int[] SeatOrder { get; set; } = [];
+        public int SelfSeatIndex => Array.IndexOf(SeatOrder, SelfPlayerId);
+        public Card[] Hand { get; set; } = [];
+        // Indexed by player ID. Only public cards on the table are included.
+        public Card[][] CardsInPlayByPlayer { get; set; } = [];
+
+        // Indexed by player ID. A role becomes public only after elimination.
         public PlayerRole?[] DeadPlayerRoles { get; set; } = [];
         public DecisionKind Decision { get; set; }
 
@@ -39,7 +47,7 @@ namespace BangSimulatorLib.Agent.Model
             List<float> features = [];
 
             features.AddRange(OneHot((int)PlayerRole, 0, Enum.GetValues(typeof(PlayerRole)).Length - 1));
-            features.AddRange(GamePlayerLifes.Select(l => (float)l));
+            features.AddRange(GamePlayerLifes.Select((life, id) => NormalizeLife(life, id)));
 
             features.AddRange(OneHot(ScherifId, 0, GamePlayerLifes.Length - 1));
 
@@ -56,16 +64,24 @@ namespace BangSimulatorLib.Agent.Model
                 0,
                 cardTypeCount - 1));
 
-            //---CARDSOUT
-
-            float[] cardsOut = Enumerable.Repeat(0f, 10).ToArray();
-
-            foreach (var card in CardsOut)
+            features.AddRange(OneHot(SelfPlayerId, 0, playerCount - 1));
+            features.AddRange(OneHot(SelfSeatIndex, 0, playerCount - 1));
+            features.Add(NormalizeLife(PlayerHelth, SelfPlayerId));
+            // Negative raw life matters during a rescue, e.g. after Dynamite.
+            features.Add(Decision == DecisionKind.SaveLife
+                ? Math.Clamp((1f - PlayerHelth) / 3f, 0f, 1f) : 0f);
+            features.AddRange(EncodeCardCounts(Hand, cardTypeCount));
+            int blueTypeCount = (int)CardBangType.Bang;
+            for (int i = 0; i < playerCount; i++)
             {
-                cardsOut[(int)card.Type] = 1f;
+                int occupant = i < SeatOrder.Length ? SeatOrder[i] : -1;
+                features.AddRange(OneHot(occupant, 0, playerCount - 1));
             }
-
-            features.AddRange(cardsOut);
+            for (int id = 0; id < playerCount; id++)
+            {
+                var cards = id < CardsInPlayByPlayer.Length ? CardsInPlayByPlayer[id] : Array.Empty<Card>();
+                features.AddRange(EncodeCardCounts(cards, blueTypeCount));
+            }
 
             //---DECK MEMORY
 
@@ -119,6 +135,27 @@ namespace BangSimulatorLib.Agent.Model
             return (features.ToArray(), BuildMask());
         }
 
+
+        private float NormalizeLife(int life, int playerId)
+        {
+            // Player.Reset sets the sheriff to five lives and all other roles to four.
+            int maxLife = playerId == ScherifId ? 5 : 4;
+            return Math.Clamp(life / (float)maxLife, 0f, 1f);
+        }
+
+        private static float[] EncodeCardCounts(Card[] cards, int typeCount)
+        {
+            var counts = new float[typeCount];
+            foreach (var card in cards)
+            {
+                int type = (int)card.Type;
+                if (type >= 0 && type < typeCount)
+                    counts[type]++;
+            }
+            for (int i = 0; i < counts.Length; i++)
+                counts[i] /= 1f + counts[i];
+            return counts;
+        }
 
         private float[] BuildMask()
         {

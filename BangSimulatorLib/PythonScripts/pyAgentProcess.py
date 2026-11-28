@@ -70,7 +70,7 @@ while True:
         sendData(pipe, reaction)
 
     elif type == 1:
-        agent.Reset()
+        agent.Reset(request.get("verificationEnabled", True))
 
     elif type == 2:
         agent.GameOver(request["playerRole"])
@@ -91,4 +91,6 @@ while True:
     elif type == 7:
         break;
 
+    elif type == 8:
+        sendData(pipe, [0, 0, 0, [], agent.Verification()])
 

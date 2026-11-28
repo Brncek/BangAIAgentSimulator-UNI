@@ -88,6 +88,9 @@
                                 <TextBox Width="60" x:Name="MemLimitBox">0</TextBox>
                             </StackPanel>
 
+                            <CheckBox x:Name="RunVerificationCheck" Margin="5,4"
+                                      Content="Spustiť kontroly pravidiel a PPO" IsChecked="True"/>
+
                             <Separator Margin="5"/>
 
                             <TextBlock VerticalAlignment="Center" HorizontalAlignment="Center" FontSize="15" FontWeight="DemiBold">Controls</TextBlock>

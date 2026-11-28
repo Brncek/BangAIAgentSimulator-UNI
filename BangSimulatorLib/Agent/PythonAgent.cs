@@ -18,6 +18,8 @@ namespace BangSimulatorLib.Agent
         private NamedPipeServerStream pipe;
 
         private int pythonAgentID;
+        private bool reportsPpoVerification;
+        private bool verificationEnabled = true;
 
         public PythonAgent(Action<string> terminalPrint, bool openPythonWindow, int pythonAgentID = 0)
         {
@@ -89,8 +91,14 @@ namespace BangSimulatorLib.Agent
 
         public void Reset()
         {
-            SendData(new PythonAgentRequest(pythonAgentID) { RequestType = PythonAgentRequestType.Reset });
+            SendData(new PythonAgentRequest(pythonAgentID)
+            {
+                RequestType = PythonAgentRequestType.Reset,
+                VerificationEnabled = verificationEnabled
+            });
         }
+
+        public void SetVerificationEnabled(bool enabled) => verificationEnabled = enabled;
 
         public AgentAction Step(GameInfo gameInfo)
         {
@@ -155,6 +163,7 @@ namespace BangSimulatorLib.Agent
             SendData(agentRequest);
 
             var response = ReceveData();
+            reportsPpoVerification = response.Verification != null;
 
             Card? playedCard = null;
             CardBangType? targetType = null;
@@ -279,6 +288,16 @@ namespace BangSimulatorLib.Agent
 
         public bool HasReward() => true;
 
+        public PpoVerification? GetPpoVerification()
+        {
+            if (!verificationEnabled || !reportsPpoVerification) return null;
+            SendData(new PythonAgentRequest(pythonAgentID) { RequestType = PythonAgentRequestType.Verification });
+            return ReceveData().Verification is [var checks, var failures, var writes,
+                var continuing, var continuingFailures, var terminal, var terminalFailures]
+                ? new PpoVerification(checks, failures, writes, continuing, continuingFailures, terminal, terminalFailures)
+                : null;
+        }
+
         public void SetEval(bool eval)
         {
             SendData(new PythonAgentRequest(pythonAgentID)
@@ -337,6 +356,9 @@ namespace BangSimulatorLib.Agent
 
         [Key(3)]
         public List<float> Rewards { get; set; } = [];
+
+        [Key(4)]
+        public long[]? Verification { get; set; }
     }
 
     [MessagePackObject]
@@ -380,6 +402,9 @@ namespace BangSimulatorLib.Agent
         [Key("eval")]
         public bool Eval { get; set; } = false;
 
+        [Key("verificationEnabled")]
+        public bool VerificationEnabled { get; set; } = true;
+
         [Key("path")]
         public string Path { get; set; } = string.Empty;
 
@@ -417,6 +442,7 @@ namespace BangSimulatorLib.Agent
         Eval,
         Save,
         Load,
-        End
+        End,
+        Verification
     }
 }

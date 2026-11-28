@@ -12,6 +12,7 @@ namespace BangSimulatorGui.Model
         public int MemLimit { get; set; }
         public int RndSeed { get; set; } 
         public int AvgLen { get; set; }
+        public bool RunVerification { get; set; } = true;
 
     }
 }
