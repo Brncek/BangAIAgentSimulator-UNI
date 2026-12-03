@@ -136,6 +136,7 @@
   <ItemGroup>
     <ProjectReference Include="..\BangSimulatorLib\BangSimulatorLib.csproj" />
     <ProjectReference Include="..\BangSimulatorRanking\BangSimulatorRanking.csproj" />
+    <ProjectReference Include="../BangSimulatorTraining/BangSimulatorTraining.csproj" />
   </ItemGroup>
 
 </Project>

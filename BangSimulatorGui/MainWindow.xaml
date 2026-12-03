@@ -7,6 +7,14 @@
         xmlns:ScottPlot="clr-namespace:ScottPlot.WPF;assembly=ScottPlot.WPF"
         mc:Ignorable="d"
         Title="BangSimulatorGui" Height="800" Width="1200">
+    <DockPanel>
+        <Menu DockPanel.Dock="Top">
+            <MenuItem Header="_Agents">
+                <MenuItem Header="_Ranking..." Click="Ranking_Click"/>
+                <MenuItem Header="_Create agent pool..." Click="CreatePool_Click"/>
+                <MenuItem Header="_Train with pool..." Click="TrainWithPool_Click"/>
+            </MenuItem>
+        </Menu>
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition/>
@@ -88,6 +96,9 @@
                                 <TextBox Width="60" x:Name="MemLimitBox">0</TextBox>
                             </StackPanel>
 
+                            <CheckBox x:Name="RunVerificationCheck" Margin="5,4"
+                                      Content="Spustiť kontroly pravidiel a PPO" IsChecked="True"/>
+
                             <Separator Margin="5"/>
 
                             <TextBlock VerticalAlignment="Center" HorizontalAlignment="Center" FontSize="15" FontWeight="DemiBold">Controls</TextBlock>
@@ -101,7 +112,6 @@
                                 <Button Width="150" Margin="10,5,10,10" Click="Step_Click" Visibility="Collapsed" x:Name="Step_BT">Step</Button>
                                 <Button Width="150" Margin="10,5,10,10" Click="Continue_Click" Visibility="Collapsed" x:Name="Continue_BT">Continue</Button>
                             </StackPanel>
-                            <Button Width="150" Margin="10,5,10,10" HorizontalAlignment="Center" Click="Ranking_Click">Ranking…</Button>
 
                         </StackPanel>
                     </GroupBox>
@@ -181,4 +191,5 @@
             <ProgressBar Grid.Column = "1"  Margin="5,5,5,5" x:Name="ProgressBar"/>
         </Grid>
     </Grid>
+    </DockPanel>
 </Window>

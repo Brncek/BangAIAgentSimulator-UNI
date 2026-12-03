@@ -7,6 +7,32 @@ namespace BangSimulatorLib.Statistics
 {
     public class StatisticsEngine
     {
+        public static (double? AverageHandSize, long HandSamples, long DeputyBangsAtSheriff,
+            int GamesWithDeputy, int SheriffDeaths, int EndedOnSheriffDeath)
+            VerificationStats(IEnumerable<GameResoult> results)
+        {
+            long cards = 0;
+            long samples = 0;
+            long deputyBangs = 0;
+            int gamesWithDeputy = 0;
+            int sheriffDeaths = 0;
+            int endedOnDeath = 0;
+            foreach (var game in results)
+            {
+                cards += game.HandCardTotal;
+                samples += game.HandCardSamples;
+                deputyBangs += game.DeputyBangsAtSheriff;
+                if (game.HasDeputy) gamesWithDeputy++;
+                if (game.SheriffDeathTurn is int deathTurn)
+                {
+                    sheriffDeaths++;
+                    if (deathTurn == game.Turns) endedOnDeath++;
+                }
+            }
+            return (samples == 0 ? null : cards / (double)samples, samples, deputyBangs,
+                gamesWithDeputy, sheriffDeaths, endedOnDeath);
+        }
+ 
 
         public static (float SherifWins, float BanditWins, float RenegadeWins) WinsEval(List<GameResoult> resoults)
         {

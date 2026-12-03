@@ -75,6 +75,10 @@ namespace BangSimulatorLib.Statistics
             return agent.HasReward();
         }
 
+        public PpoVerification? GetPpoVerification() => agent.GetPpoVerification();
+
+        public void SetVerificationEnabled(bool enabled) => agent.SetVerificationEnabled(enabled);
+
         public void SetEval(bool eval)
         {
             agent.SetEval(eval);

@@ -25,8 +25,7 @@ internal sealed class TrainingSessionElo(Player[] players, SimulatorSettingsPlay
         games++;
         for (int index = 0; index < players.Length; index++)
         {
-            if (IsRated(playerSettings[index].Type))
-                ratings[index] += changes[index];
+            ratings[index] += changes[index];
             if (FactionElo.TeamFor(players[index].Role) == winner)
                 wins[index]++;
         }

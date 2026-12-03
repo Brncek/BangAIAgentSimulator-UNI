@@ -44,7 +44,10 @@ namespace BangSimulatorGui
         private Mutex terminalMutex = new();
 
         private List<ISavableGraph> savableGraphs = [];
+
         private RankingWindow? rankingWindow;
+        private PoolTrainingWindow? poolTrainingWindow;
+        private PoolTrainingWindow? selectedPoolWindow;
         private TrainingSessionElo? sessionElo;
         private SessionEloRow[] sessionEloRows = [];
         private DataGrid? sessionEloTable;
@@ -66,10 +69,10 @@ namespace BangSimulatorGui
             for (int i = 0; i < 7; i++)
             {
                 var agentMenu = new AgentMenuItem($"Agent {i + 1}");
-                agentSettings.Add( agentMenu );
+                agentSettings.Add(agentMenu);
                 PlayersSettings.Children.Add(agentMenu);
-            
-                var separator =  new Separator();
+
+                var separator = new Separator();
                 separator.Margin = new Thickness(2);
 
                 if (selected.Count > 0)
@@ -81,6 +84,32 @@ namespace BangSimulatorGui
 
                 PlayersSettings.Children.Add(separator);
             }
+        }
+
+        private void TrainWithPool_Click(object sender, RoutedEventArgs e)
+        {
+            if (selectedPoolWindow is not null)
+            {
+                selectedPoolWindow.WindowState = WindowState.Normal;
+                selectedPoolWindow.Activate();
+                return;
+            }
+            selectedPoolWindow = new PoolTrainingWindow(true) { Owner = this };
+            selectedPoolWindow.Closed += (_, _) => selectedPoolWindow = null;
+            selectedPoolWindow.Show();
+        }
+
+        private void CreatePool_Click(object sender, RoutedEventArgs e)
+        {
+            if (poolTrainingWindow is not null)
+            {
+                poolTrainingWindow.WindowState = WindowState.Normal;
+                poolTrainingWindow.Activate();
+                return;
+            }
+            poolTrainingWindow = new PoolTrainingWindow { Owner = this };
+            poolTrainingWindow.Closed += (_, _) => poolTrainingWindow = null;
+            poolTrainingWindow.Show();
         }
 
         private void Ranking_Click(object sender, RoutedEventArgs e)
@@ -120,7 +149,7 @@ namespace BangSimulatorGui
             Stop_BT.Visibility = Visibility.Visible;
             Continue_BT.Visibility = Visibility.Visible;
             Continue_BT.IsEnabled = false;
-            agentSettings.ForEach(a => a.DisableEdit(false,false) );
+            agentSettings.ForEach(a => a.DisableEdit(false, false));
 
             SetProgress(0, settings.Rounds);
 
@@ -132,11 +161,11 @@ namespace BangSimulatorGui
             StatisticsPanel.Children.Clear();
             AddSessionEloTable();
 
-            var agentsSetInfo = GetPlayerSettings();
+            var agentsSetInfo = GetPlayerSettings().Where(s => s.Role != AgentRole.NONE).ToArray();
 
             Action saveA = () =>
             {
-                for(int i = 0; i < players.Count(); i++)
+                for (int i = 0; i < players.Count(); i++)
                 {
                     players[i]!.Agent.SetAutoSavePath(agentsSetInfo[i].SavePath);
                 }
@@ -156,9 +185,9 @@ namespace BangSimulatorGui
             agentSettings.ForEach(a => a.DisableEdit(false, false));
 
             var agents = lastGame!.Players.Select(p => p.Agent).ToArray();
-            var agentsSetInfo = GetPlayerSettings();
+            var agentsSetInfo = GetPlayerSettings().Where(s => s.Role != AgentRole.NONE).ToArray();
 
-            for (int i  = 0; i < agents.Count(); i++)
+            for (int i = 0; i < agents.Count(); i++)
             {
                 agents[i].SetEval(agentsSetInfo[i].EvalMode);
                 agents[i].SetAutoSavePath(agentsSetInfo[i].SavePath);
@@ -166,7 +195,7 @@ namespace BangSimulatorGui
 
             SetProgress(lastResults.Count, settings.Rounds + lastResults.Count);
 
-            sessionElo?.UpdateSettings(agentsSetInfo.Where(player => player.Role != AgentRole.NONE).ToArray());
+            sessionElo?.UpdateSettings(agentsSetInfo);
             RunGames(settings.Rounds, settings.AvgLen);
         }
 
@@ -194,6 +223,7 @@ namespace BangSimulatorGui
 
             Stop_BT.IsEnabled = true;
             Continue_BT.IsEnabled = true;
+            RunVerificationCheck.IsEnabled = true;
 
             agentSettings.ForEach(a => a.DisableEdit(false, true));
         }
@@ -209,7 +239,7 @@ namespace BangSimulatorGui
 
             Stop_BT.IsEnabled = true;
             Continue_BT.IsEnabled = true;
-            
+
             Stepping_BT.Visibility = Visibility.Visible;
             Start_BT.Visibility = Visibility.Visible;
 
@@ -224,7 +254,7 @@ namespace BangSimulatorGui
         {
             var val = 0.0;
 
-            if (done >  0)
+            if (done > 0)
             {
                 val = done / (double)total * 100;
             }
@@ -251,7 +281,7 @@ namespace BangSimulatorGui
 
             StringBuilder stringBuilder = new StringBuilder();
 
-            foreach (var line  in terminal)
+            foreach (var line in terminal)
             {
                 stringBuilder.AppendLine(line);
             }
@@ -352,6 +382,7 @@ namespace BangSimulatorGui
             }
 
             settings.AvgLen = avgLen;
+            settings.RunVerification = RunVerificationCheck.IsChecked == true;
 
             return true;
         }
@@ -421,7 +452,7 @@ namespace BangSimulatorGui
                 });
             }
             panel.Children.Add(sessionEloTable);
-            StatisticsPanel.Children.Add(new GroupBox { Header = "Session Elo", Content = panel });
+            StatisticsPanel.Children.Add(new GroupBox { Header = "Session Overall Elo", Content = panel });
         }
 
         private void RefreshSessionElo()
@@ -440,6 +471,9 @@ namespace BangSimulatorGui
         private void RunGames(int roundsCount, int avgLen, Action? SetSaveAgents = null)
         {
             stopSim = false;
+            var game = lastGame!;
+            game.RunVerification = settings.RunVerification;
+            RunVerificationCheck.IsEnabled = false;
 
             int runnedBeforeCount = lastResults.Count;
 
@@ -457,7 +491,7 @@ namespace BangSimulatorGui
 
                         for (int i = 0; i < roundsCount; i++)
                         {
-                            var result = lastGame!.Play();
+                            var result = game.Play();
                             lastResults.Add(result);
                             sessionElo?.Observe(result.WinningRole);
                             if (lastResults.Count % 100 == 0)
@@ -506,6 +540,16 @@ namespace BangSimulatorGui
                     WriteLnToTerminal($"Bandits wins: {winResoults.BanditWins:F2}%");
                     WriteLnToTerminal($"Renegade wins: {winResoults.RenegadeWins:F2}%");
 
+                    var verification = StatisticsEngine.VerificationStats(lastResults);
+                    if (verification.AverageHandSize is double handSize)
+                        WriteLnToTerminal($"Average hand size: {handSize:F2} ({verification.HandSamples:N0} living-player samples at turn start)");
+                    WriteLnToTerminal($"Deputy BANG! plays targeting the sheriff: {verification.DeputyBangsAtSheriff} ({verification.GamesWithDeputy} games with a deputy)");
+                    if (lastResults.Any(g => g.Verification.Enabled))
+                    {
+                        var audited = StatisticsEngine.VerificationStats(lastResults.Where(g => g.Verification.Enabled));
+                        WriteLnToTerminal($"Games ended on the sheriff's death turn: {audited.EndedOnSheriffDeath}/{audited.SheriffDeaths} audited sheriff deaths");
+                    }
+
                     var timespan = new TimeSpan(elapsedTicks);
 
                     WriteLnToTerminal($"Time elapsed {timespan.ToString(@"hh\:mm\:ss")}");
@@ -544,14 +588,15 @@ namespace BangSimulatorGui
                 {
                     App.Current.Dispatcher.Invoke(new Action(() =>
                     {
+                        DoneActions();
                         WriteLnToTerminal(e.ToString());
 
                         WriteLnToTerminal("=-=-=-=-=-=-=-=-=-=-=-=-=");
 
                     }));
-                    
+
                 }
-                
+
 
             });
 
@@ -563,6 +608,8 @@ namespace BangSimulatorGui
             StatisticsPanel.Children.Clear();
             savableGraphs.Clear();
             AddSessionEloTable();
+            AddVerificationPanel(resoults);
+            AddBehaviorGraphs(resoults);
 
             StackPanel bangsCounts = new StackPanel()
             {
@@ -601,7 +648,7 @@ namespace BangSimulatorGui
                     }
                 }
 
-                PlayerShotingGaraph bangGraph = new PlayerShotingGaraph($"PLAYER{i + 1} {playerLabels[i]} BANGS", bangCounts.ToArray(), 
+                PlayerShotingGaraph bangGraph = new PlayerShotingGaraph($"PLAYER{i + 1} {playerLabels[i]} BANGS", bangCounts.ToArray(),
                     names.ToArray(), maxBangCount, $"PLAYER{i + 1} BANGS");
 
                 savableGraphs.Add(bangGraph);
@@ -618,7 +665,7 @@ namespace BangSimulatorGui
             };
 
 
-            var turnsLengths = StatisticsEngine.AverageTurns(resoults, AVGlen); 
+            var turnsLengths = StatisticsEngine.AverageTurns(resoults, AVGlen);
 
             var turnsGraph = new LineGraph("Average turns count", turnsLengths, "AVG turns");
             savableGraphs.Add(turnsGraph);
@@ -630,10 +677,10 @@ namespace BangSimulatorGui
 
             for (int i = 0; i < playerLabels.Length; i++)
             {
-                lifeGraphLabels.Add($"P{i+1} {playerLabels[i]}");
+                lifeGraphLabels.Add($"P{i + 1} {playerLabels[i]}");
             }
 
-            var lastLifesGraph = new MultiLineGraph("Last round life progress", StatisticsEngine.PlayersLifesProgress(last), 
+            var lastLifesGraph = new MultiLineGraph("Last round life progress", StatisticsEngine.PlayersLifesProgress(last),
                 lifeGraphLabels.ToArray(), "Lifes");
 
             savableGraphs.Add(lastLifesGraph);
@@ -652,7 +699,7 @@ namespace BangSimulatorGui
 
             otherStats.Children.Add(winTareAVGGraph);
 
-            WriteLnToTerminal($"Sheriff last AVG wins: {winRatesAvg[0][winRatesAvg[0].Length -1]:F2}%");
+            WriteLnToTerminal($"Sheriff last AVG wins: {winRatesAvg[0][winRatesAvg[0].Length - 1]:F2}%");
             WriteLnToTerminal($"Bandits last AVG wins: {winRatesAvg[1][winRatesAvg[0].Length - 1]:F2}%");
             WriteLnToTerminal($"Renegade last AVG wins: {winRatesAvg[2][winRatesAvg[0].Length - 1]:F2}%");
 
@@ -673,8 +720,8 @@ namespace BangSimulatorGui
                 if (rewards[i] != null && rewards[i]!.Count > 2)
                 {
                     float[] avgs = StatisticsEngine.RewardsAVG(rewards[i]!, AVGlen);
-                    
-                    var rewardGraph = new LineGraph($"PLAYER{ i + 1 } {playerLabels[i]!} AVG REWARDS", avgs, $"PLAYER{i + 1} AVG-R");
+
+                    var rewardGraph = new LineGraph($"PLAYER{i + 1} {playerLabels[i]!} AVG REWARDS", avgs, $"PLAYER{i + 1} AVG-R");
                     rewardStats.Children.Add(rewardGraph);
                     savableGraphs.Add(rewardGraph);
                 }
@@ -684,6 +731,153 @@ namespace BangSimulatorGui
             StatisticsPanel.Children.Add(rewardStats);
 
             //TODO: last deck memory
+        }
+
+        private void AddVerificationPanel(List<GameResoult> results)
+        {
+            var content = new StackPanel { Margin = new Thickness(8) };
+            StatisticsPanel.Children.Add(new GroupBox
+            {
+                Header = "Overenie pravidiel",
+                Content = content,
+                Margin = new Thickness(5)
+            });
+            int audited = results.Count(g => g.Verification.Enabled);
+            content.Children.Add(new TextBlock
+            {
+                Text = audited == 0
+                    ? "Kontroly boli vypnuté vo všetkých odohraných hrách."
+                    : $"Hry s kontrolami: {audited:N0} z {results.Count:N0}.",
+                Margin = new Thickness(0, 0, 0, 6)
+            });
+            if (audited == 0)
+                return;
+
+            var rules = new (RuleCheck Check, string Label)[]
+            {
+                (RuleCheck.OpeningHands, "Reset a úvodné rozdanie"),
+                (RuleCheck.SheriffStarts, "Prvý ťah má šerif"),
+                (RuleCheck.DeckIntegrity, "Každá karta je práve v jednej zóne"),
+                (RuleCheck.AfterDynamite, "Nasledujúci hráč po smrti na dynamit"),
+                (RuleCheck.AfterDuel, "Nasledujúci hráč po smrti v dueli"),
+                (RuleCheck.BangTargets, "Ciele Bang"),
+                (RuleCheck.BangTargetsAfterDeath, "Ciele Bang po vyradení hráča"),
+                (RuleCheck.DuelTargets, "Ciele Duelu"),
+                (RuleCheck.DuelEmptyHand, "Duel proti hráčovi s prázdnou rukou"),
+                (RuleCheck.JailTargets, "Ciele Väzenia"),
+                (RuleCheck.JailEmptyHand, "Väzenie proti hráčovi s prázdnou rukou"),
+                (RuleCheck.DynamiteTargets, "Cieľ Dynamitu"),
+                (RuleCheck.CatBalouTargets, "Ciele Cat Balou"),
+                (RuleCheck.PanicTargets, "Ciele Paniky"),
+                (RuleCheck.PanicTableOnly, "Panika proti hráčovi s kartami iba na stole"),
+                (RuleCheck.AreaAttackTargets, "Gatling a Indiáni vynechajú hráča na ťahu"),
+                (RuleCheck.SheriffDeath, "Koniec hry v ťahu smrti šerifa"),
+                (RuleCheck.SheriffPenalty, "Šerif pri zabití pomocníka stratí karty"),
+                (RuleCheck.BanditBounty, "Za zabitie banditu sa ťahajú tri karty")
+            };
+            content.Children.Add(BuildVerificationTable(results, rules));
+
+            var ppo = new StackPanel { Margin = new Thickness(6) };
+            long evalCases = results.Sum(g => g.Verification.Checks.TryGetValue(RuleCheck.PpoEvaluation, out var check)
+                ? check.Cases : 0);
+            string evalWrites = evalCases > 0
+                ? $"{results.Sum(g => g.Verification.PpoEvaluationWrites):N0} ({evalCases:N0} kontrol)"
+                : "neoverené";
+            ppo.Children.Add(new TextBlock
+            {
+                Text = $"Zápisy do tréningového buffera počas evaluácie: {evalWrites}",
+                Margin = new Thickness(0, 0, 0, 6)
+            });
+            ppo.Children.Add(BuildVerificationTable(results,
+            [
+                (RuleCheck.PpoEvaluation, "Evaluácia izoluje tréningový buffer"),
+                (RuleCheck.PpoContinuingGae, "GAE uprostred hry používa hodnotu ďalšieho stavu"),
+                (RuleCheck.PpoTerminalGae, "Cieľ GAE na konci hry je samotná odmena")
+            ]));
+            content.Children.Add(new GroupBox
+            {
+                Header = "PPO",
+                Content = ppo,
+                Margin = new Thickness(0, 8, 0, 0)
+            });
+        }
+
+        private void AddBehaviorGraphs(List<GameResoult> results)
+        {
+            var stats = StatisticsEngine.VerificationStats(results);
+            string mean = stats.AverageHandSize is double value ? value.ToString("F2") : "bez vzoriek";
+            StatisticsPanel.Children.Add(new TextBlock
+            {
+                Text = $"Priemerná ruka: {mean} kariet ({stats.HandSamples:N0} vzoriek). "
+                    + $"Pomocník zahral Bang na šerifa {stats.DeputyBangsAtSheriff:N0}× v sérii s {stats.GamesWithDeputy:N0} hrami s pomocníkom.",
+                Margin = new Thickness(10, 5, 10, 0)
+            });
+            var handSizes = new LineGraph("Priemerný počet kariet na ruke podľa hry",
+                results.Select(g => g.HandCardSamples > 0 ? (float)((double)g.HandCardTotal / g.HandCardSamples) : float.NaN).ToArray(),
+                "Average hand size");
+            var deputyBangs = new LineGraph("Bangy pomocníka na šerifa podľa hry",
+                results.Select(g => (float)g.DeputyBangsAtSheriff).ToArray(), "Deputy BANGs at sheriff");
+            savableGraphs.Add(handSizes);
+            savableGraphs.Add(deputyBangs);
+            var graphs = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
+            graphs.Children.Add(handSizes);
+            graphs.Children.Add(deputyBangs);
+            StatisticsPanel.Children.Add(graphs);
+        }
+
+        private sealed record VerificationRow(string Rule, string Cases, string Violations, string Status, string FirstFailure);
+
+        private static DataGrid BuildVerificationTable(
+            List<GameResoult> results, IEnumerable<(RuleCheck Check, string Label)> rules)
+        {
+            var rows = new List<VerificationRow>();
+            foreach (var (check, label) in rules)
+            {
+                long cases = 0;
+                long violations = 0;
+                string? first = null;
+                for (int i = 0; i < results.Count; i++)
+                {
+                    if (!results[i].Verification.Checks.TryGetValue(check, out var measurement))
+                        continue;
+                    cases += measurement.Cases;
+                    violations += measurement.Violations;
+                    if (first == null && measurement.Violations > 0)
+                    {
+                        string turnText = measurement.FirstFailureTurn is int turn ? $", ťah {turn}" : "";
+                        first = $"Hra {i + 1}{turnText}: {measurement.FirstFailure}";
+                    }
+                }
+                string status = cases == 0 ? "Neoverené" : violations == 0 ? "V poriadku" : "Porušenie";
+                rows.Add(new VerificationRow(label, cases.ToString("N0"), violations.ToString("N0"), status, first ?? ""));
+            }
+
+            var grid = new DataGrid
+            {
+                ItemsSource = rows,
+                AutoGenerateColumns = false,
+                CanUserAddRows = false,
+                CanUserDeleteRows = false,
+                CanUserSortColumns = false,
+                IsReadOnly = true,
+                HeadersVisibility = DataGridHeadersVisibility.Column
+            };
+            var wrap = new Style(typeof(TextBlock));
+            wrap.Setters.Add(new Setter(TextBlock.TextWrappingProperty, TextWrapping.Wrap));
+            foreach (var (header, property, width) in new (string, string, int)[]
+            {
+                ("Kontrola", nameof(VerificationRow.Rule), 315),
+                ("Prípady", nameof(VerificationRow.Cases), 85),
+                ("Porušenia", nameof(VerificationRow.Violations), 85),
+                ("Stav", nameof(VerificationRow.Status), 105),
+                ("Prvé porušenie", nameof(VerificationRow.FirstFailure), 390)
+            })
+            {
+                var column = new DataGridTextColumn { Header = header, Binding = new Binding(property), Width = width };
+                column.ElementStyle = wrap;
+                grid.Columns.Add(column);
+            }
+            return grid;
         }
 
         private void Save_termina_BT(object sender, RoutedEventArgs e)
@@ -714,13 +908,13 @@ namespace BangSimulatorGui
 
         private void Save_All_Graphs(object sender, RoutedEventArgs e)
         {
-            if (savableGraphs.Count > 0) 
+            if (savableGraphs.Count > 0)
             {
 
                 var dialog = new OpenFolderDialog();
                 dialog.Title = "Select the output folder";
 
-                if (dialog.ShowDialog()!.Value) 
+                if (dialog.ShowDialog()!.Value)
                 {
                     string folderPath = dialog.FolderName;
 
@@ -775,7 +969,7 @@ namespace BangSimulatorGui
 
 
                 File.WriteAllText(dialog.FileName, last_json);
-                
+
             }
         }
 
@@ -827,7 +1021,7 @@ namespace BangSimulatorGui
             {
                 var text = File.ReadAllText(dialog.FileName);
                 var settingsLoaded = JsonSerializer.Deserialize<SimulatorSettings>(text);
-                
+
                 if (settingsLoaded is null || settingsLoaded.Players.Count() == 0)
                 {
                     MessageBox.Show("Unable to deserialize file", "WARNING", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -841,8 +1035,9 @@ namespace BangSimulatorGui
                 MemLimitBox.Text = $"{settings.MemLimit}";
                 RndSeedBox.Text = $"{settings.RndSeed}";
                 AVGLenBox.Text = $"{settings.AvgLen}";
+                RunVerificationCheck.IsChecked = settings.RunVerification;
 
-                for(int i = 0; i < agentSettings.Count(); i++)
+                for (int i = 0; i < agentSettings.Count(); i++)
                 {
                     agentSettings[i].LoadSettings(settings.Players[i]);
                 }
@@ -857,5 +1052,5 @@ namespace BangSimulatorGui
     }
 }
 
-    
+
 

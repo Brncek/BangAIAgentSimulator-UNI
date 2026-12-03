@@ -70,7 +70,7 @@ while True:
         sendData(pipe, reaction)
 
     elif type == 1:
-        agent.Reset()
+        agent.Reset(request.get("verificationEnabled", True))
 
     elif type == 2:
         agent.GameOver(request["playerRole"])
@@ -92,11 +92,27 @@ while True:
         break;
 
     elif type == 8:
+        sendData(pipe, [0, 0, 0, [], agent.Verification()])
+
+    elif type == 9:
         try:
             agent.LoadForEvaluation(request["path"], len(request["embededState"]),
                                     len(request["embededCardMask"]))
-            sendData(pipe, [0, 0, 0, [], None])
+            sendData(pipe, [0, 0, 0, [], None, None])
         except Exception as error:
-            sendData(pipe, [0, 0, 0, [], str(error)])
+            sendData(pipe, [0, 0, 0, [], None, str(error)])
 
+    elif type == 11:
+        try:
+            agent.LoadForTraining(request["path"], len(request["embededState"]),
+                                  len(request["embededCardMask"]))
+            sendData(pipe, [0, 0, 0, [], None, None])
+        except Exception as error:
+            sendData(pipe, [0, 0, 0, [], None, str(error)])
 
+    elif type == 10:
+        try:
+            agent.SaveCheckpoint(request["path"])
+            sendData(pipe, [0, 0, 0, [], None, None])
+        except Exception as error:
+            sendData(pipe, [0, 0, 0, [], None, str(error)])

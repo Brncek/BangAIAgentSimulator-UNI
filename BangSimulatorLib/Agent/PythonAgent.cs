@@ -19,9 +19,11 @@ namespace BangSimulatorLib.Agent
 
         private int pythonAgentID;
         private bool disposed = true;
+        private bool reportsPpoVerification;
+        private bool verificationEnabled = true;
 
         public PythonAgent(Action<string> terminalPrint, bool openPythonWindow, int pythonAgentID = 0,
-            string pythonExecutable = "python", bool asynchronousPipe = false)
+            string pythonExecutable = "python", bool asynchronousPipe = false, int? randomSeed = null)
         {
             var configuration = new ConfigurationBuilder()
                 .SetBasePath(Directory.GetCurrentDirectory())
@@ -32,7 +34,7 @@ namespace BangSimulatorLib.Agent
 
             this.pythonAgentID = pythonAgentID;
 
-            string pipeName =$"PyAgentPipe_{Guid.NewGuid()}";
+            string pipeName = $"PyAgentPipe_{Guid.NewGuid()}";
 
             pipe = new NamedPipeServerStream(
                 pipeName,
@@ -56,6 +58,10 @@ namespace BangSimulatorLib.Agent
                 }
             };
 
+            if (randomSeed is int seed)
+                pythonProcess.StartInfo.Environment["BANG_AGENT_SEED"] =
+                    seed.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
             pythonProcess.OutputDataReceived += (sender, e) =>
             {
                 if (!string.IsNullOrEmpty(e.Data))
@@ -63,7 +69,7 @@ namespace BangSimulatorLib.Agent
                     terminalPrint(e.Data);
                 }
             };
-            
+
             pythonProcess.ErrorDataReceived += (sender, e) =>
             {
                 if (!string.IsNullOrEmpty(e.Data))
@@ -118,8 +124,14 @@ namespace BangSimulatorLib.Agent
 
         public void Reset()
         {
-            SendData(new PythonAgentRequest(pythonAgentID) { RequestType = PythonAgentRequestType.Reset });
+            SendData(new PythonAgentRequest(pythonAgentID)
+            {
+                RequestType = PythonAgentRequestType.Reset,
+                VerificationEnabled = verificationEnabled
+            });
         }
+
+        public void SetVerificationEnabled(bool enabled) => verificationEnabled = enabled;
 
         public AgentAction Step(GameInfo gameInfo)
         {
@@ -184,6 +196,7 @@ namespace BangSimulatorLib.Agent
             SendData(agentRequest);
 
             var response = ReceveData();
+            reportsPpoVerification = response.Verification != null;
 
             Card? playedCard = null;
             CardBangType? targetType = null;
@@ -281,7 +294,7 @@ namespace BangSimulatorLib.Agent
         private PythonAgentResponse ReceveData()
         {
             byte[] responseSizeBytes = new byte[4];
-            ReadExact( pipe, responseSizeBytes, 4);
+            ReadExact(pipe, responseSizeBytes, 4);
 
             int responseSize = BitConverter.ToInt32(responseSizeBytes);
             byte[] responseBytes = new byte[responseSize];
@@ -291,7 +304,7 @@ namespace BangSimulatorLib.Agent
             return MessagePackSerializer.Deserialize<PythonAgentResponse>(responseBytes);
         }
 
-        private void ReadExact( Stream stream, byte[] buffer, int size)
+        private void ReadExact(Stream stream, byte[] buffer, int size)
         {
             int offset = 0;
 
@@ -312,6 +325,16 @@ namespace BangSimulatorLib.Agent
         }
 
         public bool HasReward() => true;
+
+        public PpoVerification? GetPpoVerification()
+        {
+            if (!verificationEnabled || !reportsPpoVerification) return null;
+            SendData(new PythonAgentRequest(pythonAgentID) { RequestType = PythonAgentRequestType.Verification });
+            return ReceveData().Verification is [var checks, var failures, var writes,
+                var continuing, var continuingFailures, var terminal, var terminalFailures]
+                ? new PpoVerification(checks, failures, writes, continuing, continuingFailures, terminal, terminalFailures)
+                : null;
+        }
 
         public void SetEval(bool eval)
         {
@@ -337,7 +360,7 @@ namespace BangSimulatorLib.Agent
         public void SetAutoSavePath(string pathFolder)
         {
             SendData(new PythonAgentRequest(pythonAgentID)
-            { 
+            {
                 RequestType = PythonAgentRequestType.Save,
                 Path = pathFolder
             });
@@ -348,17 +371,35 @@ namespace BangSimulatorLib.Agent
             SendData(new PythonAgentRequest(pythonAgentID)
             {
                 RequestType = PythonAgentRequestType.Load
-                , Path = path
+                ,
+                Path = path
             });
         }
 
+        public void SaveCheckpoint(string path)
+        {
+            SendData(new PythonAgentRequest(pythonAgentID)
+            {
+                RequestType = PythonAgentRequestType.SaveCheckpoint,
+                Path = path
+            });
+            if (ReceveData().Error is { } error)
+                throw new IOException($"Could not save final checkpoint {path}. {error}");
+        }
+
         public void LoadForEvaluation(string path, int playerCount)
+            => LoadWithDimensions(path, playerCount, PythonAgentRequestType.LoadForEvaluation);
+
+        public void LoadForTraining(string path, int playerCount)
+            => LoadWithDimensions(path, playerCount, PythonAgentRequestType.LoadForTraining);
+
+        private void LoadWithDimensions(string path, int playerCount, PythonAgentRequestType requestType)
         {
             var gameInfo = new GameInfo { GamePlayerLifes = new int[playerCount] };
             var encoded = gameInfo.Encode();
             SendData(new PythonAgentRequest(pythonAgentID)
             {
-                RequestType = PythonAgentRequestType.LoadForEvaluation,
+                RequestType = requestType,
                 Path = path,
                 EmbededState = encoded.State,
                 EmbededCardMask = encoded.Mask
@@ -367,14 +408,14 @@ namespace BangSimulatorLib.Agent
             if (ReceveData().Error is { } error)
                 throw new InvalidDataException($"Could not load {path}. {error}");
         }
-  
+
     }
 
 
 
 
     [MessagePackObject]
-    public class  PythonAgentResponse 
+    public class PythonAgentResponse
     {
         [Key(0)]
         public int Type { get; set; }
@@ -389,6 +430,9 @@ namespace BangSimulatorLib.Agent
         public List<float> Rewards { get; set; } = [];
 
         [Key(4)]
+        public long[]? Verification { get; set; }
+
+        [Key(5)]
         public string? Error { get; set; }
     }
 
@@ -433,6 +477,9 @@ namespace BangSimulatorLib.Agent
         [Key("eval")]
         public bool Eval { get; set; } = false;
 
+        [Key("verificationEnabled")]
+        public bool VerificationEnabled { get; set; } = true;
+
         [Key("path")]
         public string Path { get; set; } = string.Empty;
 
@@ -445,7 +492,7 @@ namespace BangSimulatorLib.Agent
     {
         [Key(0)]
         public int Type { get; set; }
-        
+
         [Key(1)]
         public int[] PotencialTargets { get; set; } = [];
     }
@@ -471,6 +518,9 @@ namespace BangSimulatorLib.Agent
         Save,
         Load,
         End,
-        LoadForEvaluation
+        Verification,
+        LoadForEvaluation,
+        SaveCheckpoint,
+        LoadForTraining
     }
 }
