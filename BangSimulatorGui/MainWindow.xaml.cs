@@ -35,6 +35,11 @@ namespace BangSimulatorGui
         private Thread? simThread;
         private GameEngine? lastGame;
         private List<GameResoult> lastResults = [];
+        private readonly List<StatTemplate> statisticsTemplates = StatisticsTemplateFile.Defaults();
+        private StatisticsRun? lastStatisticsRun;
+        private readonly BatchLog batchLog = new();
+        private readonly List<RunSegment> runSegments = [];
+        private RunRecord? lastRunRecord;
 
         private bool stopSim = false;
         private Mutex stopSimMutex = new Mutex();
@@ -78,6 +83,11 @@ namespace BangSimulatorGui
 
                 PlayersSettings.Children.Add(separator);
             }
+        }
+
+        private void StatisticsTemplates_Click(object sender, RoutedEventArgs e)
+        {
+            new StatisticsTemplatesWindow(statisticsTemplates, lastStatisticsRun) { Owner = this }.ShowDialog();
         }
 
         private void InspectGame_Click(object sender, RoutedEventArgs e)
@@ -145,7 +155,14 @@ namespace BangSimulatorGui
         {
             List<Player?> players = [];
 
-            if (!LoadDataFromFormular() || !LoadPlayers(ref players, false)) { return; }
+            if (!LoadDataFromFormular()) return;
+            batchLog.Begin(1, reset: true);
+            if (!LoadPlayers(ref players, false))
+            {
+                batchLog.End();
+                return;
+            }
+            runSegments.Clear();
 
             Start_BT.Visibility = Visibility.Collapsed;
             Stop_BT.Visibility = Visibility.Visible;
@@ -189,6 +206,7 @@ namespace BangSimulatorGui
 
             SetProgress(lastResults.Count, settings.Rounds + lastResults.Count);
 
+            batchLog.Begin(runSegments.Count + 1);
             RunGames(settings.Rounds, settings.AvgLen);
         }
 
@@ -221,7 +239,7 @@ namespace BangSimulatorGui
             RunVerificationCheck.IsEnabled = true;
             AutomaticBarrelCheck.IsEnabled = true;
             InspectGameButton.IsEnabled = true;
-            ExportResultsButton.IsEnabled = lastResults.Count > 0;
+            ExportResultsButton.IsEnabled = lastRunRecord != null;
             SaveChartsButton.IsEnabled = savableGraphs.Count > 0;
             RunStatus.Text = lastResults.Count == 0 ? "Run stopped" : "Run finished";
 
@@ -244,7 +262,7 @@ namespace BangSimulatorGui
             Continue_BT.Visibility = Visibility.Collapsed;
             Stop_BT.Visibility = Visibility.Collapsed;
             ImportSettingsButton.IsEnabled = true;
-            ExportResultsButton.IsEnabled = false;
+            ExportResultsButton.IsEnabled = lastRunRecord != null;
             SaveChartsButton.IsEnabled = false;
             StatisticsPanel.Children.Clear();
             VerificationPanel.Children.Clear();
@@ -277,7 +295,7 @@ namespace BangSimulatorGui
 
         private void WriteLnToTerminal(string text)
         {
-
+            batchLog.Add(text);
             terminalMutex.WaitOne();
 
             if (maxTerminalLines < terminal.Count)
@@ -461,129 +479,148 @@ namespace BangSimulatorGui
             Stop_BT.Content = "Stop";
             RunStatus.Text = "Running";
 
-            int runnedBeforeCount = lastResults.Count;
+            int previousGames = lastResults.Count;
+            var segment = CaptureRunSegment(game, previousGames + 1, roundsCount, avgLen);
+            long initialAgentTicks = ProfiledTicks(game);
+            var previousStatistics = lastStatisticsRun;
 
             simThread = new Thread(() =>
             {
+                var elapsed = Stopwatch.StartNew();
+                Exception? runError = null;
                 try
                 {
-
-                    var stopWatch = new Stopwatch();
-
-
-                    try
+                    for (int i = 0; i < roundsCount; i++)
                     {
-                        stopWatch.Start();
+                        lastResults.Add(game.Play());
+                        SetProgress(i + 1 + previousGames, roundsCount + previousGames);
 
-                        for (int i = 0; i < roundsCount; i++)
-                        {
-                            lastResults.Add(game.Play());
-
-                            SetProgress(i + 1 + runnedBeforeCount, roundsCount + runnedBeforeCount);
-
-                            stopSimMutex.WaitOne();
-                            if (stopSim)
-                            {
-                                i = roundsCount;
-                            }
-                            stopSimMutex.ReleaseMutex();
-
-                        }
-
-                        stopWatch.Stop();
+                        stopSimMutex.WaitOne();
+                        bool stop = stopSim;
+                        stopSimMutex.ReleaseMutex();
+                        if (stop) break;
                     }
-                    catch (Exception e)
-                    {
-                        WriteLnToTerminal(e.ToString());
-
-                        App.Current.Dispatcher.Invoke(new Action(() =>
-                        {
-                            DoneActions();
-                            RunStatus.Text = "Run failed";
-                            ResultsTabs.SelectedIndex = 2;
-                            WriteLnToTerminal("=-=-=-=-=-=-=-=-=-=-=-=-=");
-                        }));
-
-                        return;
-                    }
-
-                    long elapsedTicks = stopWatch.ElapsedTicks;
-
-                    var winResoults = StatisticsEngine.WinsEval(lastResults);
-
-
-                    WriteLnToTerminal($"Sheriff wins: {winResoults.SherifWins:F2}%");
-                    WriteLnToTerminal($"Bandits wins: {winResoults.BanditWins:F2}%");
-                    WriteLnToTerminal($"Renegade wins: {winResoults.RenegadeWins:F2}%");
-
-                    var verification = StatisticsEngine.VerificationStats(lastResults);
-                    if (verification.AverageHandSize is double handSize)
-                        WriteLnToTerminal($"Average hand size: {handSize:F2} ({verification.HandSamples:N0} living-player samples at turn start)");
-                    WriteLnToTerminal($"Deputy BANG! plays targeting the sheriff: {verification.DeputyBangsAtSheriff} ({verification.GamesWithDeputy} games with a deputy)");
-                    if (lastResults.Any(g => g.Verification.Enabled))
-                    {
-                        var audited = StatisticsEngine.VerificationStats(lastResults.Where(g => g.Verification.Enabled));
-                        WriteLnToTerminal($"Games ended on the sheriff's death turn: {audited.EndedOnSheriffDeath}/{audited.SheriffDeaths} audited sheriff deaths");
-                    }
-
-                    var timespan = new TimeSpan(elapsedTicks);
-
-                    WriteLnToTerminal($"Time elapsed {timespan.ToString(@"hh\:mm\:ss")}");
-
-                    if (profileIngMog)
-                    {
-                        long tickSum = 0;
-
-                        foreach (var p in lastGame!.Players)
-                        {
-                            if (p.Agent is AgentProfiller profiler)
-                            {
-                                tickSum += profiler.GetProfiledTicks();
-                            }
-                        }
-
-                        var totalAgentTime = new TimeSpan(tickSum);
-
-                        WriteLnToTerminal($"Agent Time elapsed {totalAgentTime.ToString(@"hh\:mm\:ss")}");
-
-                        double agentPercentageOfWhole = tickSum / (double)elapsedTicks * 100;
-
-                        WriteLnToTerminal($"Agent % of the time {agentPercentageOfWhole:F3}");
-                    }
-
-                    App.Current.Dispatcher.Invoke(new Action(() =>
-                    {
-                        StatisticInfo(lastResults, avgLen);
-                        DoneActions();
-
-                        WriteLnToTerminal("=-=-=-=-=-=-=-=-=-=-=-=-=");
-
-                    }));
                 }
                 catch (Exception e)
                 {
-                    App.Current.Dispatcher.Invoke(new Action(() =>
-                    {
-                        DoneActions();
-                        RunStatus.Text = "Results unavailable";
-                        ResultsTabs.SelectedIndex = 2;
-                        WriteLnToTerminal(e.ToString());
-
-                        WriteLnToTerminal("=-=-=-=-=-=-=-=-=-=-=-=-=");
-
-                    }));
-                    
+                    runError = e;
+                    WriteLnToTerminal(e.ToString());
                 }
-                
+                elapsed.Stop();
+                var finishedUtc = DateTimeOffset.UtcNow;
+                int completedGames = lastResults.Count - previousGames;
+                double? agentSeconds = segment.ProfileAgentTiming
+                    ? (ProfiledTicks(game) - initialAgentTicks) / (double)Stopwatch.Frequency : null;
 
+                App.Current.Dispatcher.Invoke(() =>
+                {
+                    Exception? resultsError = null;
+                    try
+                    {
+                        if (runError == null)
+                        {
+                            LogRunSummary(elapsed.Elapsed, agentSeconds);
+                            StatisticInfo(lastResults, avgLen);
+                        }
+                    }
+                    catch (Exception e)
+                    {
+                        resultsError = e;
+                        WriteLnToTerminal(e.ToString());
+                    }
+
+                    WriteLnToTerminal("=-=-=-=-=-=-=-=-=-=-=-=-=");
+                    runSegments.Add(segment with
+                    {
+                        FinishedUtc = finishedUtc, CompletedGames = completedGames, ElapsedSeconds = elapsed.Elapsed.TotalSeconds,
+                        AgentSeconds = agentSeconds, Outcome = runError != null ? "Failed" : completedGames < roundsCount ? "Stopped" : "Completed",
+                        Error = (runError ?? resultsError)?.GetType().Name
+                    });
+                    bool refreshedRewards = !ReferenceEquals(lastStatisticsRun, previousStatistics);
+                    var previousRecord = runSegments.Count > 1 ? lastRunRecord : null;
+                    lastRunRecord = new RunRecord(lastResults.ToArray(), runSegments.ToArray(),
+                        refreshedRewards ? lastStatisticsRun!.Players : previousRecord?.Rewards ?? [],
+                        refreshedRewards ? lastStatisticsRun!.Games.Length : previousRecord?.RewardsCapturedThroughGame,
+                        batchLog.End());
+                    DoneActions();
+                    if (runError != null || resultsError != null)
+                    {
+                        RunStatus.Text = runError != null ? "Run failed" : "Results unavailable";
+                        ResultsTabs.SelectedIndex = 2;
+                    }
+                });
             });
 
             simThread.IsBackground = true;
             simThread.Start();
         }
 
+        private RunSegment CaptureRunSegment(GameEngine game, int firstGame, int roundsCount, int avgLen)
+        {
+            var playerSettings = GetPlayerSettings().Where(player => player.Role != AgentRole.NONE).ToArray();
+            var players = game.Players.Select((player, index) =>
+            {
+                var config = playerSettings[index];
+                return new RunAgent(RunDataReport.PlayerCode(player.Id), RunDataReport.RoleName(player.Role),
+                    config.Type.ToString(), config.Type is AgentType.Python or AgentType.NetDQN ? config.EvalMode : null,
+                    config.Type == AgentType.Python ? config.PythonId : null,
+                    !string.IsNullOrWhiteSpace(config.LoadPath), !string.IsNullOrWhiteSpace(config.SavePath));
+            }).ToArray();
+            return new RunSegment(runSegments.Count + 1, firstGame, roundsCount, 0, settings.RndSeed, avgLen, settings.MemSize,
+                settings.MemLimit, settings.RunVerification, settings.AutomaticBarrel, profileIngMog, players)
+            {
+                StartedUtc = DateTimeOffset.UtcNow
+            };
+        }
+
+        private static long ProfiledTicks(GameEngine game) =>
+            game.Players.Select(player => player.Agent).OfType<AgentProfiller>().Sum(profiler => profiler.GetProfiledTicks());
+
+        private void LogRunSummary(TimeSpan elapsed, double? agentSeconds)
+        {
+            if (lastResults.Count > 0)
+            {
+                var wins = StatisticsEngine.WinsEval(lastResults);
+                WriteLnToTerminal($"Sheriff wins: {wins.SherifWins:F2}%");
+                WriteLnToTerminal($"Bandits wins: {wins.BanditWins:F2}%");
+                WriteLnToTerminal($"Renegade wins: {wins.RenegadeWins:F2}%");
+                var verification = StatisticsEngine.VerificationStats(lastResults);
+                if (verification.AverageHandSize is double handSize)
+                    WriteLnToTerminal($"Average hand size: {handSize:F2} ({verification.HandSamples:N0} living-player samples at turn start)");
+                WriteLnToTerminal($"Deputy BANG! plays targeting the sheriff: {verification.DeputyBangsAtSheriff} ({verification.GamesWithDeputy} games with a deputy)");
+                if (lastResults.Any(game => game.Verification.Enabled))
+                {
+                    var audited = StatisticsEngine.VerificationStats(lastResults.Where(game => game.Verification.Enabled));
+                    WriteLnToTerminal($"Games ended on the sheriff's death turn: {audited.EndedOnSheriffDeath}/{audited.SheriffDeaths} audited sheriff deaths");
+                }
+            }
+            WriteLnToTerminal($"Time elapsed {elapsed.ToString(@"hh\:mm\:ss")}");
+            if (agentSeconds is double seconds)
+            {
+                WriteLnToTerminal($"Time in agent decisions: {seconds:F3} seconds");
+                if (elapsed.TotalSeconds > 0)
+                    WriteLnToTerminal($"Agent % of the time {seconds / elapsed.TotalSeconds * 100:F3}");
+            }
+        }
+
         private void StatisticInfo(List<GameResoult> resoults, int AVGlen)
         {
+            if (resoults.Count == 0) return;
+            var playerSettings = GetPlayerSettings().Where(p => p.Role != AgentRole.NONE).ToArray();
+            var teams = new HashSet<PlayerRole>();
+            var roster = lastGame!.Players.Select((player, index) =>
+            {
+                float[] rewards = [];
+                try
+                {
+                    if (player.Agent.HasReward()) rewards = player.Agent.GetRewards().ToArray();
+                }
+                catch (Exception ex) { WriteLnToTerminal($"Could not read P{player.Id + 1} rewards: {ex.Message}"); }
+                return new StatPlayer(player.Id, player.Role, playerSettings[index].Type.ToString(),
+                    teams.Add(StatisticsTemplateData.Team(player.Role)), rewards);
+            }).ToArray();
+            lastStatisticsRun = new StatisticsRun(resoults.ToArray(), roster);
+
             StatisticsPanel.Children.Clear();
             VerificationPanel.Children.Clear();
             savableGraphs.Clear();
@@ -697,15 +734,11 @@ namespace BangSimulatorGui
                 Orientation = System.Windows.Controls.Orientation.Horizontal
             };
 
-            var agents = lastGame!.Players.Select(p => p.Agent).ToArray();
-
-            List<List<float>?> rewards = agents.Select(a => a.HasReward() ? a.GetRewards() : null).ToList();
-
-            for (int i = 0; i < rewards.Count; i++)
+            for (int i = 0; i < roster.Length; i++)
             {
-                if (rewards[i] != null && rewards[i]!.Count > 2)
+                if (roster[i].Rewards.Length > 2)
                 {
-                    float[] avgs = StatisticsEngine.RewardsAVG(rewards[i]!, AVGlen);
+                    float[] avgs = StatisticsEngine.RewardsAVG(roster[i].Rewards.ToList(), AVGlen);
                     
                     var rewardGraph = new LineGraph($"PLAYER{ i + 1 } {playerLabels[i]!} AVG REWARDS", avgs, $"PLAYER{i + 1} AVG-R");
                     rewardStats.Children.Add(rewardGraph);
@@ -931,35 +964,10 @@ namespace BangSimulatorGui
             terminalMutex.ReleaseMutex();
         }
 
-        private void Expoert_data_BT(object sender, RoutedEventArgs e)
+        private void BrowseRunData_Click(object sender, RoutedEventArgs e)
         {
-            if (lastResults is not null && lastResults.Count() > 0)
-            {
-                var dialog = new SaveFileDialog
-                {
-                    Title = "Save Data",
-                    Filter = "JSON file (*.json)|*.json",
-                    DefaultExt = ".json",
-                    AddExtension = true,
-                    FileName = "data.json"
-                };
-
-                if (dialog.ShowDialog() != true)
-                {
-                    return;
-                }
-
-                var serializableRes = lastResults.Select(r => new GameResoultSerializable(r)).ToList();
-
-                var last_json = JsonSerializer.Serialize(serializableRes, new JsonSerializerOptions
-                {
-                    WriteIndented = true
-                });
-
-
-                File.WriteAllText(dialog.FileName, last_json);
-                
-            }
+            if (lastRunRecord != null)
+                new RunDataWindow(lastRunRecord) { Owner = this }.ShowDialog();
         }
 
         private void Export_Click(object sender, RoutedEventArgs e)
