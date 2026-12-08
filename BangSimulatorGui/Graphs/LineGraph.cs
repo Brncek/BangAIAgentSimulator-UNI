@@ -12,14 +12,14 @@ namespace BangSimulatorGui.Graphs
         private string saveName;
         private Plot savePlot;
 
-        public LineGraph(string name, float[] nums, string saveName)
+        public LineGraph(string name, float[] nums, string saveName, int width = 600, int height = 300)
         {
             this.saveName = saveName;
 
             var plot = new WpfPlot()
             {
-                Height = 300,
-                Width = 600,
+                Height = height,
+                Width = width,
                 Margin = new Thickness(5)
             };
 
@@ -39,9 +39,10 @@ namespace BangSimulatorGui.Graphs
 
             Button saveBtn = new Button()
             {
-                Margin = new Thickness(5)
+                Margin = new Thickness(5, 0, 15, 5),
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Right
             };
-            saveBtn.Content = "Save";
+            saveBtn.Content = "Save chart";
 
             saveBtn.Click += (_, _) =>
             {

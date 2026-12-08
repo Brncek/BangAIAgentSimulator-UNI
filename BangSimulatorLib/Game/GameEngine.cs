@@ -22,6 +22,10 @@ namespace BangSimulatorLib.Game
         private RuleVerification? verification;
         private Player? turnPlayer;
         private CardBangType? turnDeathCause;
+        private Action<GameStepSnapshot>? observeStep;
+        private CancellationToken observationCancellation;
+        private int observedDecisions;
+        private GameMoveSnapshot? previousMove;
 
         public GameEngine(Player[] players)
         {
@@ -67,9 +71,31 @@ namespace BangSimulatorLib.Game
                 $"{expected.Count(role => role == PlayerRole.Deputy)} Deputies.";
         }
 
-        public GameResoult Play()
-        {
+        public GameResoult Play() => PlayCore();
 
+        public GameResoult Play(Action<GameStepSnapshot> observe, CancellationToken cancellationToken = default,
+            bool reportAgentOutcome = true)
+        {
+            ArgumentNullException.ThrowIfNull(observe);
+            observeStep = observe;
+            observationCancellation = cancellationToken;
+            observedDecisions = 0;
+            previousMove = null;
+            try
+            {
+                return PlayCore(reportAgentOutcome);
+            }
+            finally
+            {
+                observeStep = null;
+                observationCancellation = default;
+                previousMove = null;
+            }
+        }
+
+        private GameResoult PlayCore(bool reportAgentOutcome = true)
+        {
+            observationCancellation.ThrowIfCancellationRequested();
             if (SetupIssue(Players.Select(player => player.Role)) is string issue)
                 throw new InvalidOperationException(issue);
 
@@ -103,6 +129,7 @@ namespace BangSimulatorLib.Game
             int playerIndex = alivePlayers.FindIndex(p => p.Role == PlayerRole.Sheriff);
 
             turn = 0;
+            turnPlayer = alivePlayers[playerIndex];
             sheriffDeathTurn = null;
             if (verification != null)
             {
@@ -119,9 +146,11 @@ namespace BangSimulatorLib.Game
             long handCardSamples = 0;
             var sheriff = Players.First(p => p.Role == PlayerRole.Sheriff);
             List<int[]> lives = [];
+            PublishStep(GameStepKind.Opening);
 
             while (true)
             {
+                observationCancellation.ThrowIfCancellationRequested();
                 lives.Add(Players.Select(p => p.LifePoints).ToArray());
                 // Sample all living players before the active player draws.
                 foreach (var living in alivePlayers)
@@ -192,13 +221,15 @@ namespace BangSimulatorLib.Game
 
                     foreach (var item in Players)
                     {
-                        item.Agent.GameOver(result.WinningRole);
+                        if (reportAgentOutcome)
+                            item.Agent.GameOver(result.WinningRole);
                         if (verification != null && item.Agent.GetPpoVerification() is PpoVerification ppo)
                             verification.RecordPpo(item.Id, ppo);
                     }
                     if (verification != null)
                         result.Verification = verification;
 
+                    PublishStep(GameStepKind.Finished, result: result);
                     return result;
                 }
                 AdvanceToNextLivingPlayer(ref playerIndex, alivePlayers, player);
@@ -263,16 +294,39 @@ namespace BangSimulatorLib.Game
         private AgentAction AskAction(Player player, List<Player> alive, List<Action> actions,
             Card? cause = null, Player? source = null, DecisionKind decision = DecisionKind.Turn)
         {
+            observationCancellation.ThrowIfCancellationRequested();
+            if (observeStep != null)
+            {
+                observedDecisions++;
+                PublishStep(GameStepKind.Decision, player, decision, cause, source, actions);
+                observationCancellation.ThrowIfCancellationRequested();
+            }
             var offered = actions.Select(action => new Action
             {
                 PlayedCard = action.PlayedCard,
                 PotencialTargets = [.. action.PotencialTargets]
             }).ToList();
             var reply = player.Agent.Step(CreateInfo(player, alive, offered, cause, source, decision));
+            observationCancellation.ThrowIfCancellationRequested();
             if (reply == null || !actions.Any(action =>
                 ReferenceEquals(action.PlayedCard, reply.PlayedCard) && action.PotencialTargets.Contains(reply.target)))
                 throw new InvalidOperationException($"Player {player.Id + 1} chose an action that was not offered during {decision}.");
+            if (observeStep != null)
+                previousMove = new GameMoveSnapshot(player.Id, decision, reply.PlayedCard, reply.target, cause);
             return reply;
+        }
+
+        private void PublishStep(GameStepKind kind, Player? player = null, DecisionKind? phase = null,
+            Card? trigger = null, Player? source = null, List<Action>? actions = null, GameResoult? result = null)
+        {
+            if (observeStep == null) return;
+            var players = previousSeating.Select(p => new GamePlayerSnapshot(
+                p.Id, p.Role, p.LifePoints, p.MaxLifePoints, p.Hand.ToArray(), p.CardsInPlay.ToArray())).ToArray();
+            var choices = actions?.Select(a => new GameActionSnapshot(a.PlayedCard, a.PotencialTargets.ToArray())).ToArray();
+            observeStep(new GameStepSnapshot(kind, turn, observedDecisions, turnPlayer?.Id ?? -1, player?.Id ?? -1,
+                phase, trigger, source?.Id ?? -1, players, choices ?? [], previousMove,
+                Deck.DrawCount, Deck.DiscardCount, Deck.TopDiscard, result?.WinningRole,
+                result?.WinningPlayers.Select(p => p.Id).ToArray() ?? []));
         }
 
         private void DiscardExcess(Player player, List<Player> alive)

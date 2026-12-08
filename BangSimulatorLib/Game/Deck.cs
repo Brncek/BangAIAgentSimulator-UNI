@@ -19,6 +19,9 @@ namespace BangSimulatorLib.Game
         public int[,] PlayerToPlayerBang { get; set; }
         public LinkedList<DeckMemory> DeckMemory { get; set; } = [];
         public int AvailableCount => deck.Count + discardPile.Count;
+        public int DrawCount => deck.Count;
+        public int DiscardCount => discardPile.Count;
+        public Card? TopDiscard => discardPile.Count > 0 ? discardPile[^1] : null;
         
         static Deck()
         {

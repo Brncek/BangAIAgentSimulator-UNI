@@ -175,35 +175,49 @@ namespace BangSimulatorLib.Agent
             return new AgentAction { PlayedCard = selected.PlayedCard, target = response.TargetId };
         }
 
+        private int disposed;
+
         public void Dispose()
         {
-            try
-            {
-                if (!pythonProcess.HasExited)
-                {
-                    SendData(new PythonAgentRequest(pythonAgentID) { RequestType = PythonAgentRequestType.End });
-
-                    Thread.Sleep(150);
-                }
-            }
-            catch
-            {
-            }
-
-            if (!pythonProcess.HasExited)
-            {
-                pythonProcess.Kill();
-            }
-
-            pythonProcess.Dispose();
-
-            pipe.Close();
-            pipe.Dispose();
+            ReleaseProcess(graceful: true);
+            GC.SuppressFinalize(this);
         }
 
-        ~PythonAgent()
+        ~PythonAgent() => ReleaseProcess(graceful: false);
+
+        private void ReleaseProcess(bool graceful)
         {
-            Dispose();
+            if (Interlocked.Exchange(ref disposed, 1) != 0)
+                return;
+            if (graceful)
+            {
+                try
+                {
+                    if (pythonProcess != null && !pythonProcess.HasExited && pipe?.IsConnected == true)
+                    {
+                        SendData(new PythonAgentRequest(pythonAgentID) { RequestType = PythonAgentRequestType.End });
+                        pythonProcess.WaitForExit(250);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
+                {
+                    Debug.WriteLine(ex.Message);
+                }
+            }
+            try
+            {
+                if (pythonProcess != null && !pythonProcess.HasExited)
+                    pythonProcess.Kill();
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                Debug.WriteLine(ex.Message);
+            }
+            finally
+            {
+                pipe?.Dispose();
+                pythonProcess?.Dispose();
+            }
         }
 
         private void SendData(PythonAgentRequest data)

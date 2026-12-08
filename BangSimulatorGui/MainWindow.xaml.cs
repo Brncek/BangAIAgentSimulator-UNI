@@ -17,6 +17,7 @@ using System.Windows.Shapes;
 using System.Xml.Linq;
 using BangSimulatorGui.Graphs;
 using BangSimulatorGui.Model;
+using BangSimulatorLib.Agent;
 using BangSimulatorLib.Game;
 using BangSimulatorLib.Statistics;
 using Microsoft.Win32;
@@ -79,14 +80,65 @@ namespace BangSimulatorGui
             }
         }
 
-        private void Step_Click(object sender, RoutedEventArgs e)
+        private void InspectGame_Click(object sender, RoutedEventArgs e)
         {
-            //TODO: Step_Click
+            if (!LoadDataFromFormular()) return;
+            if (inWait && lastGame is GameEngine batch)
+            {
+                InspectBatchAgents(batch);
+                return;
+            }
+
+            List<Player?> players = [];
+            if (!LoadPlayers(ref players, true)) return;
+
+            try
+            {
+                ShowInspector(new GameEngine(players.Select(player => player!).ToArray()));
+            }
+            finally
+            {
+                foreach (var agent in players.Select(player => player?.Agent).OfType<IDisposable>())
+                {
+                    try { agent.Dispose(); }
+                    catch (Exception ex) { WriteLnToTerminal(ex.Message); }
+                }
+            }
         }
 
-        private void Stepping_CLick(object sender, RoutedEventArgs e)
+        private void InspectBatchAgents(GameEngine batch)
         {
-            //TODO: Stepping_CLick
+            var agents = batch.Players.Select(player => player.Agent is AgentProfiller profiler
+                ? profiler.InnerAgent : player.Agent).ToArray();
+            var playerSettings = GetPlayerSettings().Where(player => player.Role != AgentRole.NONE).ToArray();
+            try
+            {
+                foreach (IAgent agent in agents)
+                    agent.SetEval(true);
+
+                var players = batch.Players.Select((player, index) => new Player(player.Role, agents[index])).ToArray();
+                ShowInspector(new GameEngine(players));
+            }
+            catch (Exception ex)
+            {
+                WriteLnToTerminal($"Could not open the game inspector: {ex.Message}");
+                ResultsTabs.SelectedIndex = 2;
+            }
+            finally
+            {
+                for (int i = 0; i < agents.Length; i++)
+                {
+                    try { agents[i].SetEval(playerSettings[i].EvalMode); }
+                    catch (Exception ex) { WriteLnToTerminal($"Could not restore agent {i + 1}'s mode: {ex.Message}"); }
+                }
+            }
+        }
+
+        private void ShowInspector(GameEngine engine)
+        {
+            engine.AutomaticBarrel = settings.AutomaticBarrel;
+            engine.RunVerification = false;
+            new GameInspectorWindow(engine) { Owner = this }.ShowDialog();
         }
 
         private void Start_Click(object sender, RoutedEventArgs e)
@@ -96,7 +148,6 @@ namespace BangSimulatorGui
             if (!LoadDataFromFormular() || !LoadPlayers(ref players, false)) { return; }
 
             Start_BT.Visibility = Visibility.Collapsed;
-            Stepping_BT.Visibility = Visibility.Collapsed;
             Stop_BT.Visibility = Visibility.Visible;
             Continue_BT.Visibility = Visibility.Visible;
             Continue_BT.IsEnabled = false;
@@ -157,6 +208,7 @@ namespace BangSimulatorGui
             stopSimMutex.ReleaseMutex();
 
             Stop_BT.IsEnabled = false;
+            RunStatus.Text = "Stopping after game…";
         }
 
         private void DoneActions()
@@ -164,9 +216,14 @@ namespace BangSimulatorGui
             inWait = true;
 
             Stop_BT.IsEnabled = true;
+            Stop_BT.Content = "New setup";
             Continue_BT.IsEnabled = true;
             RunVerificationCheck.IsEnabled = true;
             AutomaticBarrelCheck.IsEnabled = true;
+            InspectGameButton.IsEnabled = true;
+            ExportResultsButton.IsEnabled = lastResults.Count > 0;
+            SaveChartsButton.IsEnabled = savableGraphs.Count > 0;
+            RunStatus.Text = lastResults.Count == 0 ? "Run stopped" : "Run finished";
 
             agentSettings.ForEach(a => a.DisableEdit(false, true));
         }
@@ -182,12 +239,22 @@ namespace BangSimulatorGui
             Stop_BT.IsEnabled = true;
             Continue_BT.IsEnabled = true;
             
-            Stepping_BT.Visibility = Visibility.Visible;
             Start_BT.Visibility = Visibility.Visible;
 
-            Step_BT.Visibility = Visibility.Collapsed;
             Continue_BT.Visibility = Visibility.Collapsed;
             Stop_BT.Visibility = Visibility.Collapsed;
+            ImportSettingsButton.IsEnabled = true;
+            ExportResultsButton.IsEnabled = false;
+            SaveChartsButton.IsEnabled = false;
+            StatisticsPanel.Children.Clear();
+            VerificationPanel.Children.Clear();
+            savableGraphs.Clear();
+            ResultsPlaceholder.Visibility = Visibility.Visible;
+            ChecksPlaceholder.Visibility = Visibility.Visible;
+            GamesPlayed.Text = "0";
+            SheriffWins.Text = OutlawWins.Text = RenegadeWins.Text = "—";
+            RunStatus.Text = "Ready";
+            SetProgress(0, 0);
 
             agentSettings.ForEach(a => a.DisableEdit(true, true));
         }
@@ -203,7 +270,7 @@ namespace BangSimulatorGui
 
             App.Current.Dispatcher.Invoke(new Action(() =>
             {
-                ProgressText.Text = $"Progress: {done}/{total}";
+                ProgressText.Text = $"{done:N0} / {total:N0} games";
                 ProgressBar.Value = val;
             }));
         }
@@ -340,7 +407,8 @@ namespace BangSimulatorGui
                 return false;
             }
 
-            profileIngMog = ProfileSimulatorCheck.IsChecked!.Value;
+            if (!stepping)
+                profileIngMog = ProfileSimulatorCheck.IsChecked == true;
 
             Action<string> terminalPrint = (s) =>
             {
@@ -349,11 +417,19 @@ namespace BangSimulatorGui
 
             try
             {
-                players = agentSettings.Select(m => m.GetSelectedPlayer(profileIngMog, stepping, terminalPrint)).Where(s => s != null).ToList();
+                foreach (var menu in agentSettings)
+                {
+                    if (menu.GetSelectedPlayer(!stepping && profileIngMog, stepping, terminalPrint) is Player player)
+                        players.Add(player);
+                }
             }
             catch (Exception e)
             {
                 WriteLnToTerminal(e.ToString());
+                foreach (var player in players)
+                    if (player?.Agent is IDisposable disposable) disposable.Dispose();
+                ResultsTabs.SelectedIndex = 2;
+                return false;
             }
 
             if (GameEngine.SetupIssue(players.Select(player => player!.Role)) is string loadIssue)
@@ -378,6 +454,12 @@ namespace BangSimulatorGui
             game.AutomaticBarrel = settings.AutomaticBarrel;
             RunVerificationCheck.IsEnabled = false;
             AutomaticBarrelCheck.IsEnabled = false;
+            InspectGameButton.IsEnabled = false;
+            ImportSettingsButton.IsEnabled = false;
+            ExportResultsButton.IsEnabled = false;
+            SaveChartsButton.IsEnabled = false;
+            Stop_BT.Content = "Stop";
+            RunStatus.Text = "Running";
 
             int runnedBeforeCount = lastResults.Count;
 
@@ -417,6 +499,8 @@ namespace BangSimulatorGui
                         App.Current.Dispatcher.Invoke(new Action(() =>
                         {
                             DoneActions();
+                            RunStatus.Text = "Run failed";
+                            ResultsTabs.SelectedIndex = 2;
                             WriteLnToTerminal("=-=-=-=-=-=-=-=-=-=-=-=-=");
                         }));
 
@@ -481,6 +565,8 @@ namespace BangSimulatorGui
                     App.Current.Dispatcher.Invoke(new Action(() =>
                     {
                         DoneActions();
+                        RunStatus.Text = "Results unavailable";
+                        ResultsTabs.SelectedIndex = 2;
                         WriteLnToTerminal(e.ToString());
 
                         WriteLnToTerminal("=-=-=-=-=-=-=-=-=-=-=-=-=");
@@ -492,17 +578,26 @@ namespace BangSimulatorGui
 
             });
 
+            simThread.IsBackground = true;
             simThread.Start();
         }
 
         private void StatisticInfo(List<GameResoult> resoults, int AVGlen)
         {
             StatisticsPanel.Children.Clear();
+            VerificationPanel.Children.Clear();
             savableGraphs.Clear();
+            ResultsPlaceholder.Visibility = Visibility.Collapsed;
+            ChecksPlaceholder.Visibility = Visibility.Collapsed;
+            var wins = StatisticsEngine.WinsEval(resoults);
+            GamesPlayed.Text = resoults.Count.ToString("N0");
+            SheriffWins.Text = $"{wins.SherifWins:F1}%";
+            OutlawWins.Text = $"{wins.BanditWins:F1}%";
+            RenegadeWins.Text = $"{wins.RenegadeWins:F1}%";
             AddVerificationPanel(resoults);
             AddBehaviorGraphs(resoults);
 
-            StackPanel bangsCounts = new StackPanel()
+            WrapPanel bangsCounts = new WrapPanel()
             {
                 Margin = new Thickness(5),
                 Orientation = System.Windows.Controls.Orientation.Horizontal
@@ -549,7 +644,7 @@ namespace BangSimulatorGui
 
             StatisticsPanel.Children.Add(bangsCounts);
 
-            StackPanel otherStats = new StackPanel()
+            WrapPanel otherStats = new WrapPanel()
             {
                 Margin = new Thickness(5),
                 Orientation = System.Windows.Controls.Orientation.Horizontal
@@ -596,7 +691,7 @@ namespace BangSimulatorGui
 
             StatisticsPanel.Children.Add(otherStats);
 
-            StackPanel rewardStats = new StackPanel()
+            WrapPanel rewardStats = new WrapPanel()
             {
                 Margin = new Thickness(5),
                 Orientation = System.Windows.Controls.Orientation.Horizontal
@@ -627,7 +722,7 @@ namespace BangSimulatorGui
         private void AddVerificationPanel(List<GameResoult> results)
         {
             var content = new StackPanel { Margin = new Thickness(8) };
-            StatisticsPanel.Children.Add(new GroupBox
+            VerificationPanel.Children.Add(new GroupBox
             {
                 Header = "Overenie pravidiel",
                 Content = content,
@@ -703,16 +798,17 @@ namespace BangSimulatorGui
             {
                 Text = $"Priemerná ruka: {mean} kariet ({stats.HandSamples:N0} vzoriek). "
                     + $"Pomocník zahral Bang na šerifa {stats.DeputyBangsAtSheriff:N0}× v sérii s {stats.GamesWithDeputy:N0} hrami s pomocníkom.",
+                TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(10, 5, 10, 0)
             });
             var handSizes = new LineGraph("Priemerný počet kariet na ruke podľa hry",
                 results.Select(g => g.HandCardSamples > 0 ? (float)((double)g.HandCardTotal / g.HandCardSamples) : float.NaN).ToArray(),
-                "Average hand size");
+                "Average hand size", width: 430, height: 245);
             var deputyBangs = new LineGraph("Bangy pomocníka na šerifa podľa hry",
-                results.Select(g => (float)g.DeputyBangsAtSheriff).ToArray(), "Deputy BANGs at sheriff");
+                results.Select(g => (float)g.DeputyBangsAtSheriff).ToArray(), "Deputy BANGs at sheriff", width: 430, height: 245);
             savableGraphs.Add(handSizes);
             savableGraphs.Add(deputyBangs);
-            var graphs = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
+            var graphs = new WrapPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
             graphs.Children.Add(handSizes);
             graphs.Children.Add(deputyBangs);
             StatisticsPanel.Children.Add(graphs);

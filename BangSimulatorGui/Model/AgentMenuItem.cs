@@ -17,9 +17,6 @@ namespace BangSimulatorGui.Model
         private ComboBox agentTypeBox = new();
         private ComboBox comboboxRole = new();
 
-        private StackPanel stepWaitPanel = new();
-        private CheckBox stepWaitCheckBox = new();
-
         private StackPanel pythonIdPanel = new();
         private TextBox pythonIdBox = new();
 
@@ -67,7 +64,7 @@ namespace BangSimulatorGui.Model
 
             StackPanel[] panels =
             {
-                stepWaitPanel, pythonIdPanel, savePathPanel, loadPathPanel, evalPanel, terminalPanel, ollamaModelPanel, ollamaUrlPanel
+                pythonIdPanel, savePathPanel, loadPathPanel, evalPanel, terminalPanel, ollamaModelPanel, ollamaUrlPanel
             };
 
             foreach(var panel in panels)
@@ -76,37 +73,34 @@ namespace BangSimulatorGui.Model
                 panel.Margin = new Thickness(2);
             }
 
-            var stepWaitLabel = new TextBlock();
-            stepWaitLabel.Width = 75;
-            stepWaitLabel.Text = "Use step";
-
-
-            stepWaitPanel.Children.Add(stepWaitLabel);
-            stepWaitPanel.Children.Add(stepWaitCheckBox);
-
             comboboxRole.HorizontalAlignment = HorizontalAlignment.Left;
             comboboxRole.ItemsSource = Enum.GetValues(typeof(AgentRole));
             comboboxRole.SelectedIndex = 4;
             comboboxRole.Margin = new Thickness(2);
             comboboxRole.Width = 195;
 
-            comboboxRole.LostFocus += (x, y) =>
+            comboboxRole.SelectionChanged += (x, y) =>
             {
                 LostFocusOV();
             };
 
-            agentTypeBox.LostFocus += (x, y) =>
+            agentTypeBox.SelectionChanged += (x, y) =>
             {
                 AgentTypeLostFocus();
             };
 
-            this.Children.Add(nameBox);
-            this.Children.Add(comboboxRole);
-
-            this.Children.Add(agentTypeBox);
+            nameBox.Width = 58;
+            nameBox.FontSize = 12;
+            nameBox.VerticalAlignment = VerticalAlignment.Center;
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            comboboxRole.Width = 102;
+            agentTypeBox.Width = 117;
+            row.Children.Add(nameBox);
+            row.Children.Add(comboboxRole);
+            row.Children.Add(agentTypeBox);
+            Children.Add(row);
 
             agentTypeBox.Visibility = Visibility.Collapsed;
-            stepWaitPanel.Visibility = Visibility.Collapsed;
 
             //----------------------------------------------------------------
 
@@ -188,8 +182,10 @@ namespace BangSimulatorGui.Model
             saveLabel.Text = "Save path";
             saveLabel.Width = 75;
 
-            saveButton.Content = "B";
-            saveButton.Width = 20;
+            saveButton.Content = "…";
+            saveButton.Width = 28;
+            saveButton.Padding = new Thickness(0);
+            saveButton.ToolTip = "Choose checkpoint destination";
 
             savePathBox.Width = 100;
 
@@ -217,8 +213,10 @@ namespace BangSimulatorGui.Model
                 }
             };
 
-            loadButton.Content = "B";
-            loadButton.Width = 20;
+            loadButton.Content = "…";
+            loadButton.Width = 28;
+            loadButton.Padding = new Thickness(0);
+            loadButton.ToolTip = "Choose checkpoint to load";
 
             var loadLabel = new TextBlock();
             loadLabel.Text = "Load path";
@@ -236,7 +234,7 @@ namespace BangSimulatorGui.Model
             //---------------------------------------------------------------
 
             var evalLabel = new TextBlock();
-            evalLabel.Text = "Eval mod";
+            evalLabel.Text = "Evaluation";
             evalLabel.Width = 75;
 
             evalPanel.Children.Add(evalLabel);
@@ -259,7 +257,6 @@ namespace BangSimulatorGui.Model
 
             //---------------------------------------------------------------
 
-            this.Children.Add(stepWaitPanel);
         }
 
         public void PreselectRole(int index)
@@ -288,7 +285,6 @@ namespace BangSimulatorGui.Model
             {
                 Role = (AgentRole)comboboxRole.SelectedItem,
                 Type = (AgentType)agentTypeBox.SelectedItem,
-                UseStep = stepWaitCheckBox.IsChecked!.Value,
                 PythonId = id,
                 SavePath = savePathBox.Text,
                 LoadPath = loadPathBox.Text,
@@ -303,7 +299,6 @@ namespace BangSimulatorGui.Model
         {
             comboboxRole.SelectedItem = settings.Role;
             agentTypeBox.SelectedItem = settings.Type;
-            stepWaitCheckBox.IsChecked = settings.UseStep;
             pythonIdBox.Text = $"{settings.PythonId}";
             savePathBox.Text = settings.SavePath;
             loadPathBox.Text = settings.LoadPath;
@@ -345,7 +340,7 @@ namespace BangSimulatorGui.Model
                 default: agent = new RandomAgent(); break;
             }
 
-            agent.SetEval(evalModCheckBox.IsChecked!.Value);
+            agent.SetEval(stepping || evalModCheckBox.IsChecked!.Value);
             
             if (loadPathBox.Text != string.Empty)
             {
@@ -364,11 +359,6 @@ namespace BangSimulatorGui.Model
                 agent = new AgentProfiller(agent);
             }
 
-            if (stepWaitCheckBox.IsChecked!.Value && stepping)
-            {
-                agent = new StepAgent(agent);
-            }
-
             return new Player(role, agent);
         }
 
@@ -378,7 +368,6 @@ namespace BangSimulatorGui.Model
             {
                 agentTypeBox.IsEnabled = false;
                 comboboxRole.IsEnabled = false;
-                stepWaitPanel.IsEnabled = false;
                 pythonIdPanel.IsEnabled = false;
                 loadPathPanel.IsEnabled = false;
                 terminalPanel.IsEnabled = false;
@@ -400,7 +389,6 @@ namespace BangSimulatorGui.Model
             {
                 agentTypeBox.IsEnabled = true;
                 comboboxRole.IsEnabled = true;
-                stepWaitPanel.IsEnabled = true;
                 pythonIdPanel.IsEnabled = true;
                 savePathPanel.IsEnabled = true;
                 loadPathPanel.IsEnabled = true;
@@ -426,20 +414,13 @@ namespace BangSimulatorGui.Model
             if (comboboxRole.SelectedIndex == 4 && agentTypeAdded == true)
             {
                 agentTypeBox.Visibility = Visibility.Collapsed;
-                stepWaitPanel.Visibility = Visibility.Collapsed;
-                pythonIdPanel.Visibility = Visibility.Collapsed;
-                savePathPanel.Visibility = Visibility.Collapsed;
-                loadPathPanel.Visibility = Visibility.Collapsed;
-                evalPanel.Visibility = Visibility.Collapsed;
-                terminalPanel.Visibility = Visibility.Collapsed;
-
                 agentTypeAdded = false;
+                AgentTypeLostFocus();
             }
             else if (comboboxRole.SelectedIndex != 4 && agentTypeAdded == false)
             {
 
                 agentTypeBox.Visibility = Visibility.Visible;
-                stepWaitPanel.Visibility = Visibility.Visible;
                 agentTypeAdded = true;
 
                 AgentTypeLostFocus();
@@ -449,8 +430,9 @@ namespace BangSimulatorGui.Model
         private void AgentTypeLostFocus()
         {
             var selected = (AgentType)agentTypeBox.SelectedItem;
+            bool active = comboboxRole.SelectedIndex != 4;
 
-            if (selected == AgentType.Python)
+            if (active && selected == AgentType.Python)
             {
                 pythonIdPanel.Visibility = Visibility.Visible;
                 terminalPanel.Visibility= Visibility.Visible;
@@ -461,7 +443,7 @@ namespace BangSimulatorGui.Model
                 terminalPanel.Visibility = Visibility.Collapsed;
             }
 
-            if (selected == AgentType.Python || selected == AgentType.NetDQN)
+            if (active && (selected == AgentType.Python || selected == AgentType.NetDQN))
             {
                 savePathPanel.Visibility = Visibility.Visible;
                 loadPathPanel.Visibility = Visibility.Visible;
@@ -474,7 +456,7 @@ namespace BangSimulatorGui.Model
                 evalPanel.Visibility = Visibility.Collapsed;
             }
 
-            if (selected == AgentType.Ollama)
+            if (active && selected == AgentType.Ollama)
             {
                 ollamaModelPanel.Visibility = Visibility.Visible;
                 ollamaUrlPanel.Visibility = Visibility.Visible;

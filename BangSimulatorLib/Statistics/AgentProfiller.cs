@@ -13,6 +13,7 @@ namespace BangSimulatorLib.Statistics
         private long ticks = 0;
         private int calls = 0;
         private IAgent agent;
+        public IAgent InnerAgent => agent;
 
         Stopwatch stopwatch = new Stopwatch();
         
