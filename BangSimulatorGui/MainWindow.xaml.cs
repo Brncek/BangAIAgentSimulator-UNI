@@ -109,15 +109,12 @@ namespace BangSimulatorGui
 
             var agentsSetInfo = GetPlayerSettings().Where(s => s.Role != AgentRole.NONE).ToArray();
 
-            Action saveA = () =>
+            for (int i = 0; i < players.Count; i++)
             {
-                for(int i = 0; i < players.Count(); i++)
-                {
-                    players[i]!.Agent.SetAutoSavePath(agentsSetInfo[i].SavePath);
-                }
-            };
+                players[i]!.Agent.SetAutoSavePath(agentsSetInfo[i].SavePath);
+            }
 
-            RunGames(settings.Rounds, settings.AvgLen, saveA);
+            RunGames(settings.Rounds, settings.AvgLen);
         }
 
         private void Continue_Click(object sender, RoutedEventArgs e)
@@ -169,6 +166,7 @@ namespace BangSimulatorGui
             Stop_BT.IsEnabled = true;
             Continue_BT.IsEnabled = true;
             RunVerificationCheck.IsEnabled = true;
+            AutomaticBarrelCheck.IsEnabled = true;
 
             agentSettings.ForEach(a => a.DisableEdit(false, true));
         }
@@ -327,12 +325,21 @@ namespace BangSimulatorGui
 
             settings.AvgLen = avgLen;
             settings.RunVerification = RunVerificationCheck.IsChecked == true;
+            settings.AutomaticBarrel = AutomaticBarrelCheck.IsChecked == true;
 
             return true;
         }
 
         private bool LoadPlayers(ref List<Player?> players, bool stepping)
         {
+            var roles = GetPlayerSettings().Where(setting => setting.Role != AgentRole.NONE)
+                .Select(setting => (PlayerRole)setting.Role);
+            if (GameEngine.SetupIssue(roles) is string issue)
+            {
+                MessageBox.Show(issue, "Player setup", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return false;
+            }
+
             profileIngMog = ProfileSimulatorCheck.IsChecked!.Value;
 
             Action<string> terminalPrint = (s) =>
@@ -349,9 +356,9 @@ namespace BangSimulatorGui
                 WriteLnToTerminal(e.ToString());
             }
 
-            if (players.Count <= 2)
+            if (GameEngine.SetupIssue(players.Select(player => player!.Role)) is string loadIssue)
             {
-                MessageBox.Show("Minimum player count is 3", "WARNING", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(loadIssue, "Player setup", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return false;
             }
 
@@ -363,12 +370,14 @@ namespace BangSimulatorGui
             return agentSettings.Select(a => a.GetSettings()).ToList();
         }
 
-        private void RunGames(int roundsCount, int avgLen, Action? SetSaveAgents = null)
+        private void RunGames(int roundsCount, int avgLen)
         {
             stopSim = false;
             var game = lastGame!;
             game.RunVerification = settings.RunVerification;
+            game.AutomaticBarrel = settings.AutomaticBarrel;
             RunVerificationCheck.IsEnabled = false;
+            AutomaticBarrelCheck.IsEnabled = false;
 
             int runnedBeforeCount = lastResults.Count;
 
@@ -397,10 +406,6 @@ namespace BangSimulatorGui
                             }
                             stopSimMutex.ReleaseMutex();
 
-                            if (i == 0)
-                            {
-                                SetSaveAgents?.Invoke();
-                            }
                         }
 
                         stopWatch.Stop();
@@ -643,6 +648,7 @@ namespace BangSimulatorGui
             {
                 (RuleCheck.OpeningHands, "Reset a úvodné rozdanie"),
                 (RuleCheck.SheriffStarts, "Prvý ťah má šerif"),
+                (RuleCheck.DeckComposition, "Zloženie balíčka (80 kariet)"),
                 (RuleCheck.DeckIntegrity, "Každá karta je práve v jednej zóne"),
                 (RuleCheck.AfterDynamite, "Nasledujúci hráč po smrti na dynamit"),
                 (RuleCheck.AfterDuel, "Nasledujúci hráč po smrti v dueli"),
@@ -655,6 +661,7 @@ namespace BangSimulatorGui
                 (RuleCheck.DynamiteTargets, "Cieľ Dynamitu"),
                 (RuleCheck.CatBalouTargets, "Ciele Cat Balou"),
                 (RuleCheck.PanicTargets, "Ciele Paniky"),
+                (RuleCheck.PanicWithScope, "Ciele Paniky s ďalekohľadom"),
                 (RuleCheck.PanicTableOnly, "Panika proti hráčovi s kartami iba na stole"),
                 (RuleCheck.AreaAttackTargets, "Gatling a Indiáni vynechajú hráča na ťahu"),
                 (RuleCheck.SheriffDeath, "Koniec hry v ťahu smrti šerifa"),
@@ -922,6 +929,7 @@ namespace BangSimulatorGui
                 RndSeedBox.Text = $"{settings.RndSeed}";
                 AVGLenBox.Text = $"{settings.AvgLen}";
                 RunVerificationCheck.IsChecked = settings.RunVerification;
+                AutomaticBarrelCheck.IsChecked = settings.AutomaticBarrel;
 
                 for(int i = 0; i < agentSettings.Count(); i++)
                 {

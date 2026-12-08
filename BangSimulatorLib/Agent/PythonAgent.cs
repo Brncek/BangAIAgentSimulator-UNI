@@ -147,6 +147,7 @@ namespace BangSimulatorLib.Agent
             {
                 RequestType = PythonAgentRequestType.Step,
                 PlayerRole = gameInfo.PlayerRole,
+                Decision = gameInfo.Decision,
 
                 ScherifId = gameInfo.ScherifId,
                 PlayerHelth = gameInfo.PlayerHelth,
@@ -165,50 +166,13 @@ namespace BangSimulatorLib.Agent
             var response = ReceveData();
             reportsPpoVerification = response.Verification != null;
 
-            Card? playedCard = null;
-            CardBangType? targetType = null;
-            int targetId = -1;
-
             if (response.MaskedActionIndex != -1)
-            {
-                var output = gameInfo.DecodeAction(response.MaskedActionIndex);
+                return gameInfo.ResolveEncodedAction(response.MaskedActionIndex);
 
-                if (output.EndTurn)
-                {
-                    return new AgentAction { PlayedCard = null, target = -1 };
-                }
-
-                targetType = output.Card;
-                targetId = output.Target;
-            }
-            else
-            {
-                if (response.Type != -1)
-                {
-                    targetType = (CardBangType)response.Type;
-                    targetId = response.TargetId;
-                }
-            }
-
-            if (targetType != null)
-            {
-                for (int i = 0; i < availableActions.Count; i++)
-                {
-                    var action = availableActions[i];
-
-                    if (action.PlayedCard?.Type == targetType)
-                    {
-                        playedCard = action.PlayedCard;
-                        break;
-                    }
-                }
-            }
-
-            return new AgentAction
-            {
-                PlayedCard = playedCard,
-                target = targetId
-            };
+            var selected = availableActions.FirstOrDefault(a => (a.PlayedCard == null ? -1 : (int)a.PlayedCard.Type) == response.Type
+                && a.PotencialTargets.Contains(response.TargetId))
+                ?? throw new InvalidOperationException("The Python agent returned an unavailable card or target.");
+            return new AgentAction { PlayedCard = selected.PlayedCard, target = response.TargetId };
         }
 
         public void Dispose()
@@ -323,7 +287,7 @@ namespace BangSimulatorLib.Agent
         {
             SendData(new PythonAgentRequest(pythonAgentID)
             { 
-                RequestType = PythonAgentRequestType.Save,
+                RequestType = PythonAgentRequestType.ConfigureAutoSave,
                 Path = pathFolder
             });
         }
@@ -374,6 +338,9 @@ namespace BangSimulatorLib.Agent
 
         [Key("playerRole")]
         public PlayerRole PlayerRole { get; set; }
+
+        [Key("decision")]
+        public DecisionKind Decision { get; set; }
 
         [Key("scherifId")]
         public int ScherifId { get; set; }
@@ -440,7 +407,7 @@ namespace BangSimulatorLib.Agent
         GameOver,
         Revards,
         Eval,
-        Save,
+        ConfigureAutoSave,
         Load,
         End,
         Verification

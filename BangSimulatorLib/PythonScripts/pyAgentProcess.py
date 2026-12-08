@@ -83,7 +83,7 @@ while True:
         agent.SetEval(request["eval"])
 
     elif type == 5:
-        agent.Save(request["path"])
+        agent.SetAutoSavePath(request["path"])
 
     elif type == 6:
         agent.Load(request["path"])

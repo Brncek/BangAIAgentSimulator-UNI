@@ -18,6 +18,7 @@ namespace BangSimulatorLib.Game
 
         public int[,] PlayerToPlayerBang { get; set; }
         public LinkedList<DeckMemory> DeckMemory { get; set; } = [];
+        public int AvailableCount => deck.Count + discardPile.Count;
         
         static Deck()
         {
@@ -93,16 +94,36 @@ namespace BangSimulatorLib.Game
                 ? null : $"V herných zónach chýba {originalCards.Count - seenCards.Count} kariet.";
         }
 
-        public Card DrawCard()
+        internal string? BaseDeckCompositionIssue()
         {
-            if (deck.Count() == 0 && discardPile.Count() == 0)
+            (CardBangType Type, int Count)[] expected = [
+                (CardBangType.Barrel, 2), (CardBangType.scope, 1), (CardBangType.Mustang, 2),
+                (CardBangType.Dinamite, 1), (CardBangType.Jail, 3), (CardBangType.Remington, 1),
+                (CardBangType.Carabine, 1), (CardBangType.Schofield, 3), (CardBangType.Vulcanic, 2),
+                (CardBangType.Winchester, 1), (CardBangType.Bang, 25), (CardBangType.Beer, 6),
+                (CardBangType.CatBalou, 4), (CardBangType.Duel, 3), (CardBangType.Gatling, 1),
+                (CardBangType.GeneralStore, 2), (CardBangType.Indians, 2), (CardBangType.Missed, 12),
+                (CardBangType.Panic, 4), (CardBangType.Salon, 1), (CardBangType.Stagecoach, 2),
+                (CardBangType.WellsFargo, 1)
+            ];
+            if (originalCards.Count != 80)
+                return $"Balíček obsahuje {originalCards.Count} kariet, očakáva sa 80.";
+            foreach (var (type, count) in expected)
             {
-                return new Card(CardBangType.Barrel, CardValue.Queen, CardSuit.Spades);
+                int actual = originalCards.Count(card => card.Type == type);
+                if (actual != count)
+                    return $"{type}: {actual} kariet, očakáva sa {count}.";
             }
+            return null;
+        }
 
+        public Card DrawCard() => TryDrawCard() ?? throw new InvalidOperationException("The draw and discard piles are empty.");
+
+        public Card? TryDrawCard()
+        {
             if (deck.Count == 0)
                 ShuffleFromDiscard();
-            return deck.Pop();
+            return deck.TryPop(out var card) ? card : null;
         }
 
         public void DiscardCard(Card card,  int playerIndex, int targetId)
@@ -201,11 +222,6 @@ namespace BangSimulatorLib.Game
             cards.Add(new Card(CardBangType.Bang, CardValue.Seven, CardSuit.Clubs));
             cards.Add(new Card(CardBangType.Bang, CardValue.Eight, CardSuit.Clubs));
             cards.Add(new Card(CardBangType.Bang, CardValue.Nine, CardSuit.Clubs));
-            cards.Add(new Card(CardBangType.Bang, CardValue.Ten, CardSuit.Clubs));
-            cards.Add(new Card(CardBangType.Bang, CardValue.Jack, CardSuit.Clubs));
-            cards.Add(new Card(CardBangType.Bang, CardValue.Queen, CardSuit.Clubs));
-            cards.Add(new Card(CardBangType.Bang, CardValue.King, CardSuit.Clubs));
-            cards.Add(new Card(CardBangType.Bang, CardValue.Ace, CardSuit.Clubs));
             cards.Add(new Card(CardBangType.Bang, CardValue.Queen, CardSuit.Hearts));
             cards.Add(new Card(CardBangType.Bang, CardValue.King, CardSuit.Hearts));
             cards.Add(new Card(CardBangType.Bang, CardValue.Ace, CardSuit.Hearts));

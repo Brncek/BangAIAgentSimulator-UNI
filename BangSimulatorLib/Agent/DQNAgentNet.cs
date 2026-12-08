@@ -17,16 +17,29 @@ namespace BangSimulatorLib.Agent
         private float[]? prevMask;
         private int prevAction = -1;
         private bool hasPending;
+        private bool hasPlayed;
 
         private float pendingReward;
 
-        public bool Training { get; set; } = true;
+        private bool training = true;
+        private bool eval;
+        public bool Training
+        {
+            get => training;
+            set
+            {
+                if (training != value)
+                    ClearPending();
+                training = value;
+            }
+        }
+        private bool CanTrain => training && !eval;
 
-        private bool eval = false;
-
-        private List<float> rewards = [];
+        private readonly List<float> rewards = [];
+        private readonly Queue<float> trainingRewards = new(100);
 
         private string savePath = string.Empty;
+        private string? pendingLoadPath;
         private double lastRewardAVG = 0.0;
 
         public AgentAction Step(GameInfo gameInfo)
@@ -34,98 +47,75 @@ namespace BangSimulatorLib.Agent
             var (state, mask) = gameInfo.Encode();
             lastRole = gameInfo.PlayerRole;
 
-            brain ??= new DqnBrain(stateSize: state.Length,
-                                    actionSize: gameInfo.ActionSpaceSize);
+            if (brain == null)
+            {
+                var initialized = new DqnBrain(stateSize: state.Length, actionSize: gameInfo.ActionSpaceSize);
+                if (pendingLoadPath != null)
+                    initialized.Load(pendingLoadPath);
+                brain = initialized;
+                pendingLoadPath = null;
+            }
 
-            if (hasPending && Training)
+            if (CanTrain && hasPending)
             {
                 brain.Remember(new Transition(
                     prevState!, prevAction, pendingReward,
                     state, mask, done: false));
                 
-                if (!eval)
-                {
-                    brain.Learn();
-                }
-            }
-
-            int action = brain.SelectAction(state, mask, greedy: !Training);
-
-            prevState = state;
-            prevMask = mask;
-            prevAction = action;
-            hasPending = true;
-            pendingReward = 0f;
-
-            var (cardType, target, endTurn) = gameInfo.DecodeAction(action);
-            if (endTurn || cardType == null)
-                return new AgentAction { PlayedCard = null, target = 0 };
-
-            Card? realCard = FindRealCard(gameInfo, cardType.Value, target);
-            return new AgentAction { PlayedCard = realCard, target = target };
-        }
-
-        private static Card? FindRealCard(GameInfo info, CardBangType type, int target)
-        {
-            foreach (var action in info.AvanableActions)
-            {
-                if (action.PlayedCard?.Type == type &&
-                    Array.IndexOf(action.PotencialTargets, target) >= 0)
-                    return action.PlayedCard;
-            }
-            return null;
-        }
-
-        public void AddReward(float r) => pendingReward += r;
-
-        public void GameOver(PlayerRole winingRole)
-        {
-            if (!hasPending || !Training || brain == null) return;
-
-            if (lastRole == PlayerRole.Deputy) lastRole = PlayerRole.Sheriff;
-
-            float finalReward = pendingReward +
-                (prevState != null && winingRole == lastRole ? 1f : -1f);
-
-
-            brain.Remember(new Transition(
-                prevState!, prevAction, finalReward,
-                prevState!, prevMask!, done: true));
-            
-            if(!eval)
-            {
                 brain.Learn();
             }
 
-            rewards.Add(finalReward);
+            int action = brain.SelectAction(state, mask, greedy: !CanTrain);
 
-            if (!string.IsNullOrEmpty(savePath))
+            hasPlayed = true;
+            if (CanTrain)
             {
-                double avg;
-
-                if (rewards.Count > 100) avg = rewards.TakeLast(100).Sum() / 100.0;
-                else avg = rewards.Sum() / (float)rewards.Count();
-
-                if (avg > lastRewardAVG)
-                {
-                    lastRewardAVG = avg;
-                    try
-                    {
-                        InternalSave(savePath); //NOTE: notifi if unable to save
-                    }
-                    catch
-                    { }
-                }
+                prevState = state;
+                prevMask = mask;
+                prevAction = action;
+                hasPending = true;
+                pendingReward = 0f;
             }
 
+            return gameInfo.ResolveEncodedAction(action);
+        }
 
-            hasPending = false;
+        public void AddReward(float r)
+        {
+            if (CanTrain && hasPending)
+                pendingReward += r;
+        }
+
+        public void GameOver(PlayerRole winingRole)
+        {
+            if (!hasPlayed) return;
+            hasPlayed = false;
+            var team = lastRole == PlayerRole.Deputy ? PlayerRole.Sheriff : lastRole;
+            float finalReward = pendingReward + (winingRole == team ? 1f : -1f);
+            rewards.Add(finalReward);
+            if (CanTrain && hasPending && brain != null)
+            {
+                brain.Remember(new Transition(
+                    prevState!, prevAction, finalReward,
+                    prevState!, prevMask!, done: true));
+                brain.Learn();
+                if (trainingRewards.Count == 100)
+                    trainingRewards.Dequeue();
+                trainingRewards.Enqueue(finalReward);
+                TryAutoSave();
+            }
+            ClearPending();
         }
 
         private PlayerRole lastRole;
         public void Reset()
         {
-            eval = false;
+            hasPlayed = false;
+            ClearPending();
+        }
+
+        private void ClearPending()
+        {
             hasPending = false;
             prevState = null;
             prevMask = null;
@@ -135,19 +125,49 @@ namespace BangSimulatorLib.Agent
 
         public void SetAutoSavePath(string path)
         {
+            if (savePath == path) return;
             savePath = path;
+            lastRewardAVG = 0.0;
         }
 
-        public void InternalSave(string path) => brain?.Save(path);
+        private void TryAutoSave()
+        {
+            if (string.IsNullOrEmpty(savePath) || brain == null)
+                return;
+            double avg = trainingRewards.Average();
+            if (avg <= lastRewardAVG)
+                return;
+            try
+            {
+                InternalSave(savePath);
+                lastRewardAVG = avg;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[DQN] autosave failed: {ex.Message}");
+            }
+        }
+
+        public void InternalSave(string path)
+        {
+            if (CanTrain && !string.IsNullOrEmpty(path))
+                brain?.Save(path);
+        }
+
         public void Load(string path)
         {
-            brain?.Load(path);
+            if (brain == null)
+                pendingLoadPath = path;
+            else
+                brain.Load(path);
         }
 
         public bool HasReward() => true;
 
         public void SetEval(bool eval)
         {
+            if (this.eval != eval)
+                ClearPending();
             this.eval = eval;
         }
 
@@ -238,12 +258,13 @@ namespace BangSimulatorLib.Agent
 
         public int SelectAction(float[] state, float[] mask, bool greedy = false)
         {
-            float eps = epsEnd + (epsStart - epsEnd) *
-                        MathF.Exp(-stepsDone / epsDecay);
-            stepsDone++;
-
-            if (!greedy && rng.NextDouble() < eps)
-                return RandomLegal(mask);
+            if (!greedy)
+            {
+                float eps = epsEnd + (epsStart - epsEnd) * MathF.Exp(-stepsDone / epsDecay);
+                stepsDone++;
+                if (rng.NextDouble() < eps)
+                    return RandomLegal(mask);
+            }
 
             using var _ = no_grad();
             using var s = tensor(state, [1, stateSize], device: _device);

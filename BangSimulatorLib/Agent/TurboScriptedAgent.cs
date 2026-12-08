@@ -12,7 +12,7 @@ public class TurboScriptedAgent : IAgent
         bool protectSheriff = info.PlayerRole == PlayerRole.Deputy ||
             (info.PlayerRole == PlayerRole.Renegade && living > 2);
 
-        if (info.Decision == DecisionKind.StorePick)
+        if (info.IsCardChoice)
         {
             var pick = actions.MaxBy(a => a.PlayedCard?.Type switch
             {
@@ -21,6 +21,7 @@ public class TurboScriptedAgent : IAgent
                 CardBangType.Stagecoach => 8,
                 CardBangType.Barrel when !info.CardsOut.Any(c => c.Type == CardBangType.Barrel) => 7,
                 CardBangType.Panic or CardBangType.Missed or CardBangType.Bang => 6,
+                CardBangType.Dinamite when info.ReactingToCard?.Type == CardBangType.CatBalou => -1,
                 CardBangType.Dinamite => 0,
                 _ => 2
             })!;
@@ -32,7 +33,8 @@ public class TurboScriptedAgent : IAgent
                 && protectSheriff && info.CardFromId == info.ScherifId;
             bool canSurvive = info.Decision != DecisionKind.SaveLife ||
                 actions.Count(a => a.PlayedCard?.Type == CardBangType.Beer) >= 1 - info.PlayerHelth;
-            var reply = actions.FirstOrDefault(a => a.PlayedCard != null);
+            var reply = actions.FirstOrDefault(a => a.PlayedCard?.Type == CardBangType.Barrel)
+                ?? actions.FirstOrDefault(a => a.PlayedCard != null);
             if (!yieldDuel && canSurvive && reply != null)
                 return new AgentAction { PlayedCard = reply.PlayedCard, target = reply.PotencialTargets[0] };
 
@@ -40,8 +42,7 @@ public class TurboScriptedAgent : IAgent
             return new AgentAction { target = decline.PotencialTargets[0] };
         }
 
-        var hand = actions.Where(a => a.PlayedCard != null)
-            .Select(a => a.PlayedCard!).ToLookup(c => c.Type);
+        var hand = info.Hand.ToLookup(c => c.Type);
         int bangs = hand[CardBangType.Bang].Count();
         var equippedGun = info.CardsOut.FirstOrDefault(c => c.IsGun());
         int sheriffHp = info.GamePlayerLifes[info.ScherifId];
@@ -94,7 +95,8 @@ public class TurboScriptedAgent : IAgent
             {
                 CardBangType.WellsFargo => 110,
                 CardBangType.Stagecoach => 105,
-                CardBangType.Beer => info.PlayerHelth <= 2 ? 115 : 83,
+                CardBangType.Beer when living > 2 && info.PlayerHelth < (info.PlayerRole == PlayerRole.Sheriff ? 5 : 4)
+                    => info.PlayerHelth <= 2 ? 115 : 83,
                 CardBangType.Barrel or CardBangType.Mustang or CardBangType.scope =>
                     info.CardsOut.Any(c => c.Type == type) ? -100 : 65,
                 CardBangType.Panic => 66 + TargetBonus(target),

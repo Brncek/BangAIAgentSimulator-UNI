@@ -13,6 +13,7 @@ namespace BangSimulatorGui.Model
         public int RndSeed { get; set; } 
         public int AvgLen { get; set; }
         public bool RunVerification { get; set; } = true;
+        public bool AutomaticBarrel { get; set; } = true;
 
     }
 }

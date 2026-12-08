@@ -6,6 +6,7 @@ namespace BangSimulatorLib.Agent
 {
     public class ScriptedAgent : IAgent
     {
+        private readonly TurboScriptedAgent reactions = new();
         public void GameOver(PlayerRole winingRole)
         {
         }
@@ -16,6 +17,9 @@ namespace BangSimulatorLib.Agent
 
         public AgentAction Step(GameInfo gameInfo)
         {
+            if (gameInfo.Decision != DecisionKind.Turn)
+                return reactions.Step(gameInfo);
+
             switch (gameInfo.PlayerRole)
             {
                 case PlayerRole.Sheriff:

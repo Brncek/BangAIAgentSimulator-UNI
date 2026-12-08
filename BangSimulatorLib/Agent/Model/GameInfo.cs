@@ -2,7 +2,7 @@
 
 namespace BangSimulatorLib.Agent.Model
 {
-    public enum DecisionKind { Turn, Defend, SaveLife, StorePick }
+    public enum DecisionKind { Turn, Defend, SaveLife, StorePick, Discard, CardPick }
 
     public class GameInfo
     {
@@ -38,8 +38,10 @@ namespace BangSimulatorLib.Agent.Model
         public DeckMemory[] DeckMemory { get; set; } = [];
 
         public int NumTargets => GamePlayerLifes.Length + 2;
-        public int ActionSpaceSize => Enum.GetValues(typeof(CardBangType)).Length * NumTargets + 1; // +1 = end turn
-        public int EndTurnIndex => ActionSpaceSize - 1;
+        public const int MaxCardChoices = 8;
+        public int EndTurnIndex => Enum.GetValues<CardBangType>().Length * NumTargets;
+        public int ActionSpaceSize => EndTurnIndex + 1 + MaxCardChoices;
+        public bool IsCardChoice => Decision is DecisionKind.StorePick or DecisionKind.CardPick;
 
 
         public (float[] State, float[] Mask) Encode()
@@ -132,6 +134,15 @@ namespace BangSimulatorLib.Agent.Model
                 var role = seat < DeadPlayerRoles.Length ? DeadPlayerRoles[seat] : null;
                 features.AddRange(OneHot(role.HasValue ? (int)role.Value : -1, 0, roleCount - 1));
             }
+            for (int i = 0; i < MaxCardChoices; i++)
+            {
+                bool offered = IsCardChoice && i < AvanableActions.Count;
+                var card = offered ? AvanableActions[i].PlayedCard : null;
+                features.Add(offered ? 1f : 0f);
+                features.AddRange(OneHot(card == null ? -1 : (int)card.Type, 0, cardTypeCount - 1));
+                features.AddRange(OneHot(card == null ? -1 : (int)card.Value, 0, Enum.GetValues<CardValue>().Length - 1));
+                features.AddRange(OneHot(card == null ? -1 : (int)card.Suit, 0, Enum.GetValues<CardSuit>().Length - 1));
+            }
             return (features.ToArray(), BuildMask());
         }
 
@@ -160,6 +171,14 @@ namespace BangSimulatorLib.Agent.Model
         private float[] BuildMask()
         {
             float[] mask = new float[ActionSpaceSize];
+            if (IsCardChoice)
+            {
+                if (AvanableActions.Count > MaxCardChoices)
+                    throw new InvalidOperationException("Too many visible card choices.");
+                for (int i = 0; i < AvanableActions.Count; i++)
+                    mask[EndTurnIndex + 1 + i] = 1f;
+                return mask;
+            }
 
             foreach (var action in AvanableActions)
             {
@@ -189,10 +208,35 @@ namespace BangSimulatorLib.Agent.Model
         // Use this on the agent side after argmax / sampling.
         public (CardBangType? Card, int Target, bool EndTurn) DecodeAction(int index)
         {
-            if (index == EndTurnIndex) return (null, 0, true);
+            if (IsCardChoice)
+            {
+                var selected = ResolveEncodedAction(index);
+                return (selected.PlayedCard?.Type, selected.target, false);
+            }
+            if (index == EndTurnIndex) return (null, -1, true);
             int card = index / NumTargets;
             int slot = index % NumTargets;
             return ((CardBangType)card, slot - 2, false);
+        }
+
+        public AgentAction ResolveEncodedAction(int index)
+        {
+            if (IsCardChoice)
+            {
+                int choice = index - EndTurnIndex - 1;
+                if (choice >= 0 && choice < AvanableActions.Count && choice < MaxCardChoices)
+                {
+                    var selected = AvanableActions[choice];
+                    return new AgentAction { PlayedCard = selected.PlayedCard, target = selected.PotencialTargets[0] };
+                }
+                throw new InvalidOperationException($"Action index {index} is not an offered card choice.");
+            }
+            if (index < 0 || index > EndTurnIndex)
+                throw new InvalidOperationException($"Action index {index} is out of range.");
+            var (type, target, _) = DecodeAction(index);
+            var action = AvanableActions.FirstOrDefault(a => a.PlayedCard?.Type == type && a.PotencialTargets.Contains(target))
+                ?? throw new InvalidOperationException($"Action index {index} is not offered.");
+            return new AgentAction { PlayedCard = action.PlayedCard, target = target };
         }
 
         private float[] OneHot(int data, int minNum, int maxNum)

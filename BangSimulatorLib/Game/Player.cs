@@ -64,6 +64,8 @@ namespace BangSimulatorLib.Game
             return CardsInPlay.Any(c => c.Type == CardBangType.Mustang);
         }
 
+        public bool HasScope() => CardsInPlay.Any(c => c.Type == CardBangType.scope);
+
         public bool HasBarrel()
         {
             return CardsInPlay.Any(c => c.Type == CardBangType.Barrel);

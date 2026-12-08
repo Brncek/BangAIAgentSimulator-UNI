@@ -1,4 +1,6 @@
 ﻿import os
+from collections import deque
+
 import numpy as np
 import torch
 import torch.nn as nn
@@ -127,8 +129,9 @@ class pyAgent:
         self._is_eval      = False
         self._update_count = 0
         self._rewards      = []   # terminal reward per game (for GUI graphs)
+        self._training_rewards = deque(maxlen=100)
 
-        self._save_path      = None   # set by Save()
+        self._save_path      = None
         self._load_path      = None   # remembered for lazy load
         self._last_reward_avg = 0.0   # best rolling-avg seen so far
         self._verification = [0] * 7
@@ -216,18 +219,11 @@ class pyAgent:
             self._pending = None
             if self._buffer.is_ready():
                 self._update()
-
-        # Auto-save: only when save path was set and rolling avg improved
-        if self._save_path:
-            n = len(self._rewards)
-            avg = sum(self._rewards[-100:]) / min(n, 100)
-            if avg > self._last_reward_avg:
-                self._last_reward_avg = avg
-                try:
-                    print(f"[PPO] autosaved model to {self._save_path}")
-                    torch.save(self._policy.state_dict(), self._save_path)
-                except Exception:
-                    print(f"[PPO] autosaved model Failed to {self._save_path}")
+            self._training_rewards.append(reward)
+            if self._save_path:
+                avg = sum(self._training_rewards) / len(self._training_rewards)
+                if avg > self._last_reward_avg and self.Save(self._save_path):
+                    self._last_reward_avg = avg
         self._record_evaluation(eval_before)
 
     def _buffer_counters(self):
@@ -273,16 +269,22 @@ class pyAgent:
             self._interrupt_rollout()
         self._is_eval = isEval
 
-    def Save(self, path: str):
-        if not path or self._save_path == path:
-            return
-        self._save_path = path
-        if self._policy is not None: 
-            try:
-                torch.save(self._policy.state_dict(), path)
-                print(f"[PPO] saved model to {path}")
-            except Exception as e:
-                print(f"[PPO] save failed: {e}")
+    def SetAutoSavePath(self, path: str):
+        destination = path or None
+        if destination != self._save_path:
+            self._save_path = destination
+            self._last_reward_avg = 0.0
+
+    def Save(self, path: str) -> bool:
+        if self._is_eval or not path or self._policy is None:
+            return False
+        try:
+            torch.save(self._policy.state_dict(), path)
+            print(f"[PPO] saved model to {path}")
+            return True
+        except Exception as e:
+            print(f"[PPO] save failed: {e}")
+            return False
 
     def Load(self, path: str):
         self._load_path = path

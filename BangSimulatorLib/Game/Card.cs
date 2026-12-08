@@ -10,6 +10,22 @@ namespace BangSimulatorLib.Game
         public CardValue Value { get; init; }
         public CardSuit Suit { get; init; }
         public CardBangColor Color => (int)Type >= (int)CardBangType.Bang ? CardBangColor.Brown : CardBangColor.Blue;
+        public string DisplayName => Type switch
+        {
+            CardBangType.Dinamite => "Dynamite",
+            CardBangType.Vulcanic => "Volcanic",
+            CardBangType.scope => "Scope",
+            CardBangType.Carabine => "Rev. Carabine",
+            CardBangType.Salon => "Saloon",
+            CardBangType.Bang => "BANG!",
+            CardBangType.Missed => "Missed!",
+            CardBangType.Panic => "Panic!",
+            CardBangType.Indians => "Indians!",
+            CardBangType.CatBalou => "Cat Balou",
+            CardBangType.GeneralStore => "General Store",
+            CardBangType.WellsFargo => "Wells Fargo",
+            _ => Type.ToString()
+        };
 
 
         public Card(CardBangType type, CardValue value, CardSuit suit)
@@ -26,7 +42,7 @@ namespace BangSimulatorLib.Game
 
         public override string ToString()
         {
-            return $"{Type} of {Suit} ({Value})";
+            return $"{DisplayName} of {Suit} ({Value})";
         }
     }
 
@@ -54,15 +70,15 @@ namespace BangSimulatorLib.Game
 
         // Brown
         Bang, // BANG!! 
-        Beer, // +1 Life  (SIMULATING ENGINE AUTOMATICLAI USES BEER WHEN THE TURN STARTS)
+        Beer, // +1 life when the effect is available
 
         CatBalou, // take someone's card and put it in the discard pile
         Duel, // challenge someone to a duel, they have to play a bang card or lose a life point, then you have to do the same, until one of you can't play a bang card
         Gatling, // play a bang card for each player, all players have to play a miss card or lose a life point
-        GeneralStore, // all players draw a card, starting with the player who played the card
+        GeneralStore, // all players choose a displayed card in turn order
         Indians, // all players have to play a bang card or lose a life point, starting with the player who played the card
         Missed, // play this card to avoid losing a life point when someone plays a bang card against you
-        Panic, // play this card to take a card from another player, but you can only take a card that is adjacent to you (to the left or right)
+        Panic, // take a card from a player at effective distance 1
         Salon, // everybody gets +1 lifr if posible
         Stagecoach, // + 2 cards
         WellsFargo // + 3 cards

@@ -7,7 +7,7 @@ public enum RuleCheck
     CatBalouTargets, PanicTargets, PanicTableOnly, AreaAttackTargets,
     SheriffDeath, SheriffPenalty, BanditBounty,
     PpoEvaluation, PpoContinuingGae, PpoTerminalGae,
-    DuelEmptyHand, JailEmptyHand
+    DuelEmptyHand, JailEmptyHand, DeckComposition, PanicWithScope
 }
 
 public sealed class RuleMeasurement

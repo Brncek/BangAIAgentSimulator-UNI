@@ -90,6 +90,8 @@
 
                             <CheckBox x:Name="RunVerificationCheck" Margin="5,4"
                                       Content="Spustiť kontroly pravidiel a PPO" IsChecked="True"/>
+                            <CheckBox x:Name="AutomaticBarrelCheck" Margin="5,4"
+                                      Content="Použiť Barrel automaticky" IsChecked="True"/>
 
                             <Separator Margin="5"/>
 

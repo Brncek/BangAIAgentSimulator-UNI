@@ -18,12 +18,15 @@ namespace BangSimulatorLib.Game
         private int turn;
         private int? sheriffDeathTurn;
         public bool RunVerification { get; set; } = true;
+        public bool AutomaticBarrel { get; set; } = true;
         private RuleVerification? verification;
         private Player? turnPlayer;
         private CardBangType? turnDeathCause;
 
         public GameEngine(Player[] players)
         {
+            if (SetupIssue(players.Select(player => player.Role)) is string issue)
+                throw new ArgumentException(issue, nameof(players));
             Players = players;
 
             for (int i = 0; i < Players.Length; i++)
@@ -34,80 +37,41 @@ namespace BangSimulatorLib.Game
             Deck = new Deck(players.Length);
         }
 
-        public GameEngine(IAgent[] agents)
+        public GameEngine(IAgent[] agents) : this(CreatePlayers(agents)) { }
+
+        private static Player[] CreatePlayers(IAgent[] agents)
         {
-            if (agents.Length < 4 || agents.Length > 7)
-            {
-                throw new ArgumentException("Number of agents must be between 4 and 7.");
-            }
+            var roles = StandardRoles(agents.Length) ??
+                throw new ArgumentException("Number of agents must be between 4 and 7.", nameof(agents));
+            return agents.Select((agent, index) => new Player(roles[index], agent)).ToArray();
+        }
 
-            switch (agents.Length)
-            {
-                case 4:
-                    Players = new Player[]
-                    {
-                        new Player(PlayerRole.Sheriff, agents[0]),
-                        new Player(PlayerRole.Bandit, agents[1]),
-                        new Player(PlayerRole.Renegade, agents[2]),
-                        new Player(PlayerRole.Bandit, agents[3])
-                    };
-                    break;
-                case 5:
-                    Players = new Player[]
-                    {
-                        new Player(PlayerRole.Sheriff, agents[0]),
-                        new Player(PlayerRole.Bandit, agents[1]),
-                        new Player(PlayerRole.Bandit, agents[2]),
-                        new Player(PlayerRole.Renegade, agents[3]),
-                        new Player(PlayerRole.Deputy, agents[4])
-                    };
-                    break;
-                case 6:
-                    Players = new Player[]
-                    {
-                        new Player(PlayerRole.Sheriff, agents[0]),
-                        new Player(PlayerRole.Bandit, agents[1]),
-                        new Player(PlayerRole.Bandit, agents[2]),
-                        new Player(PlayerRole.Renegade, agents[3]),
-                        new Player(PlayerRole.Deputy, agents[4]),
-                        new Player(PlayerRole.Deputy, agents[5])
-                    };
-                    break;
-                case 7:
-                    Players = new Player[]
-                    {
-                        new Player(PlayerRole.Sheriff, agents[0]),
-                        new Player(PlayerRole.Bandit, agents[1]),
-                        new Player(PlayerRole.Bandit, agents[2]),
-                        new Player(PlayerRole.Bandit, agents[3]),
-                        new Player(PlayerRole.Renegade, agents[4]),
-                        new Player(PlayerRole.Deputy, agents[5]),
-                        new Player(PlayerRole.Deputy, agents[6])
-                    };
-                    break;
-            }
+        private static PlayerRole[]? StandardRoles(int count) => count switch
+        {
+            4 => [PlayerRole.Sheriff, PlayerRole.Bandit, PlayerRole.Bandit, PlayerRole.Renegade],
+            5 => [.. StandardRoles(4)!, PlayerRole.Deputy],
+            6 => [.. StandardRoles(5)!, PlayerRole.Bandit],
+            7 => [.. StandardRoles(6)!, PlayerRole.Deputy],
+            _ => null
+        };
 
-            for (int i = 0; i < GlobalRnd.Rnd.Next(50); i++)
-            {
-                var rndIndex1 = GlobalRnd.Rnd.Next(Players.Length);
-                var rndIndex2 = GlobalRnd.Rnd.Next(Players.Length);
-
-                if (rndIndex1 != rndIndex2)
-                {
-                    (Players[rndIndex1], Players[rndIndex2]) = (Players[rndIndex2], Players[rndIndex1]);
-                }
-            }
-
-            for (int i = 0; i < Players.Length; i++)
-            {
-                Players[i].Id = i;
-            }
-
-            Deck = new Deck(agents.Length);
+        public static string? SetupIssue(IEnumerable<PlayerRole> roles)
+        {
+            var actual = roles.ToArray();
+            var expected = StandardRoles(actual.Length);
+            if (expected == null)
+                return "Base-game setup requires 4 to 7 players.";
+            return actual.Order().SequenceEqual(expected.Order()) ? null :
+                $"For {actual.Length} players select one Sheriff, one Renegade, " +
+                $"{expected.Count(role => role == PlayerRole.Bandit)} Outlaws and " +
+                $"{expected.Count(role => role == PlayerRole.Deputy)} Deputies.";
         }
 
         public GameResoult Play()
         {
+
+            if (SetupIssue(Players.Select(player => player.Role)) is string issue)
+                throw new InvalidOperationException(issue);
 
             // IDs index the roster and statistics. Only this game's table order changes.
             List<Player> alivePlayers = Players.ToList();
@@ -132,23 +96,11 @@ namespace BangSimulatorLib.Game
             }
             bool resetClean = verification == null || alivePlayers.All(p => p.Hand.Count == 0 && p.CardsInPlay.Count == 0);
             Deck.Reset(trackIntegrity: runVerification);
+            verification?.Record(RuleCheck.DeckComposition, 1, Deck.BaseDeckCompositionIssue());
 
-            alivePlayers.ForEach(p =>
-            {
-                for (int i = 0; i < p.LifePoints; i++)
-                {
-                    var card = Deck.DrawCard();
-                    p.Hand.Add(card);
-                }
-            });
-
-
+            foreach (var player in alivePlayers)
+                DrawCards(player.Hand, player.MaxLifePoints);
             int playerIndex = alivePlayers.FindIndex(p => p.Role == PlayerRole.Sheriff);
-
-            if (playerIndex == -1)
-            {
-                playerIndex = 0;
-            }
 
             turn = 0;
             sheriffDeathTurn = null;
@@ -177,54 +129,16 @@ namespace BangSimulatorLib.Game
                 handCardSamples += alivePlayers.Count;
                 turn++;
 
-                bool skipTurn = false;
-
                 var player = alivePlayers[playerIndex];
                 turnPlayer = player;
                 turnDeathCause = null;
-                var jailCard = player.HasJail();
-                var dinamiteCard = player.HasDinamite();
-
-                if (jailCard != null)
-                {
-                    var card = Deck.DrawCard();
-
-                    skipTurn = card.Suit != CardSuit.Hearts;
-                    Deck.DiscardCard(card, -1, -1);
-                    Deck.DiscardCard(jailCard, -1, -1);
-                }
-
-                if (dinamiteCard != null)
-                {
-                    var card = Deck.DrawCard();
-                    bool explode = card.Suit == CardSuit.Spades && card.Value >= CardValue.Two && card.Value <= CardValue.Nine;
-                    Deck.DiscardCard(card, -1, -1);
-
-                    if (explode)
-                    {
-                        Deck.DiscardCard(dinamiteCard, -1, -1);
-                        ApplyDamage(player, 3, null, dinamiteCard, alivePlayers, alivePlayers.Count);
-                        skipTurn |= !alivePlayers.Contains(player);
-                    }
-                    else
-                    {
-                        int nextPlayerIndex = (playerIndex + 1) % alivePlayers.Count;
-                        alivePlayers[nextPlayerIndex].CardsInPlay.Add(dinamiteCard);
-                    }
-                }
-
+                bool skipTurn = ResolveTurnHazards(playerIndex, alivePlayers);
                 GameResoult? result = null;
-                if (jailCard != null || dinamiteCard != null)
-                    CheckCardIntegrity();
 
                 //agent turns
                 if (!skipTurn)
                 {
-                    for (int i = 0; i < 2; i++)
-                    {
-                        var card = Deck.DrawCard();
-                        player.Hand.Add(card);
-                    }
+                    DrawCards(player.Hand, 2);
                     CheckCardIntegrity();
 
                     AgentAction? playedAction = null;
@@ -237,9 +151,8 @@ namespace BangSimulatorLib.Game
 
                         var actions = BuildActions(playerIndex, alivePlayers, bangNotUsed);
                         CheckTargetOffers(playerIndex, alivePlayers, bangNotUsed, actions);
-                        var gameInfo = CreateInfo(player, alivePlayers, actions);
-
-                        playedAction = player.Agent.Step(gameInfo);
+                        actions.RemoveAll(action => action.PotencialTargets.Length == 0);
+                        playedAction = AskAction(player, alivePlayers, actions);
 
                         result = PlayAction(playerIndex, playedAction, alivePlayers, ref bangNotUsed);
                         if (playedAction.PlayedCard != null)
@@ -248,6 +161,8 @@ namespace BangSimulatorLib.Game
                         if (result != null)
                             break;
                     }
+                    if (result == null && player.LifePoints > 0)
+                        DiscardExcess(player, alivePlayers);
                 }
                 else
                 {
@@ -291,6 +206,87 @@ namespace BangSimulatorLib.Game
             }
         }
 
+        private bool ResolveTurnHazards(int playerIndex, List<Player> alive)
+        {
+            var player = alive[playerIndex];
+            var dynamite = player.HasDinamite();
+            if (dynamite != null)
+            {
+                var drawn = DrawForCheck();
+                if (drawn is { Suit: CardSuit.Spades, Value: >= CardValue.Two and <= CardValue.Nine })
+                {
+                    Deck.DiscardCard(dynamite, -1, -1);
+                    ApplyDamage(player, 3, null, dynamite, alive, alive.Count);
+                    if (player.LifePoints == 0)
+                    {
+                        CheckCardIntegrity();
+                        return true;
+                    }
+                }
+                else
+                {
+                    alive[(playerIndex + 1) % alive.Count].CardsInPlay.Add(dynamite);
+                }
+            }
+
+            var jail = player.HasJail();
+            if (jail == null)
+            {
+                if (dynamite != null) CheckCardIntegrity();
+                return false;
+            }
+
+            bool escaped = DrawForCheck()?.Suit == CardSuit.Hearts;
+            Deck.DiscardCard(jail, -1, -1);
+            CheckCardIntegrity();
+            return !escaped;
+        }
+
+        private void DrawCards(List<Card> destination, int quantity)
+        {
+            for (int i = 0; i < quantity; i++)
+            {
+                if (Deck.TryDrawCard() is not Card card)
+                    break;
+                destination.Add(card);
+            }
+        }
+
+        private Card? DrawForCheck()
+        {
+            var drawn = Deck.TryDrawCard();
+            if (drawn != null)
+                Deck.DiscardCard(drawn, -1, -1);
+            return drawn;
+        }
+
+        private AgentAction AskAction(Player player, List<Player> alive, List<Action> actions,
+            Card? cause = null, Player? source = null, DecisionKind decision = DecisionKind.Turn)
+        {
+            var offered = actions.Select(action => new Action
+            {
+                PlayedCard = action.PlayedCard,
+                PotencialTargets = [.. action.PotencialTargets]
+            }).ToList();
+            var reply = player.Agent.Step(CreateInfo(player, alive, offered, cause, source, decision));
+            if (reply == null || !actions.Any(action =>
+                ReferenceEquals(action.PlayedCard, reply.PlayedCard) && action.PotencialTargets.Contains(reply.target)))
+                throw new InvalidOperationException($"Player {player.Id + 1} chose an action that was not offered during {decision}.");
+            return reply;
+        }
+
+        private void DiscardExcess(Player player, List<Player> alive)
+        {
+            while (player.Hand.Count > player.LifePoints)
+            {
+                var offers = player.Hand.Select(card => new Action { PlayedCard = card, PotencialTargets = [-2] }).ToList();
+                var choice = AskAction(player, alive, offers, decision: DecisionKind.Discard).PlayedCard!;
+                player.Hand.Remove(choice);
+                Deck.DiscardCard(choice, -1, -1);
+            }
+            CheckCardIntegrity();
+        }
+
         private List<Action> BuildActions(int playerIndex, List<Player> alivePlayers, bool bangNotUsed)
         {
 
@@ -299,6 +295,10 @@ namespace BangSimulatorLib.Game
 
             foreach (var card in player.Hand)
             {
+                if (card.Color == CardBangColor.Blue && card.Type != CardBangType.Jail &&
+                    player.CardsInPlay.Any(placed => placed.Type == card.Type))
+                    continue;
+
                 switch (card.Type)
                 {
                     case CardBangType.Bang:
@@ -369,14 +369,15 @@ namespace BangSimulatorLib.Game
                             actions.Add(new Action
                             {
                                 PlayedCard = card,
-                                PotencialTargets = GetAllPlayersInRange(playerIndex, alivePlayers, 1, requireCards: true)
+                                PotencialTargets = GetAllPlayersInRange(playerIndex, alivePlayers,
+                                    1 + (player.HasScope() ? 1 : 0), requireCards: true)
                             });
                         }
                         break;
-                    case CardBangType.Beer when alivePlayers.Count > 2 && player.LifePoints < player.MaxLifePoints:
+                    case CardBangType.Beer:
                         actions.Add(new Action { PlayedCard = card, PotencialTargets = [-1] });
                         break;
-                    case CardBangType.Missed or CardBangType.Beer:
+                    case CardBangType.Missed:
                         {
                             actions.Add(new Action
                             {
@@ -400,22 +401,7 @@ namespace BangSimulatorLib.Game
             }
 
 
-            foreach (var action in actions)
-            {
-                action.PotencialTargets = [.. action.PotencialTargets, -2];
-            }
-
-
-            //END TURN ACTION
-            if (player.LifePoints >= player.Hand.Count)
-            {
-                actions.Add(new Action
-                {
-                    PlayedCard = null,
-                    PotencialTargets = [-1]
-                });
-            }
-
+            actions.Add(new Action { PotencialTargets = [-1] });
             return actions;
         }
 
@@ -426,18 +412,12 @@ namespace BangSimulatorLib.Game
                 return null;
             }
 
-            alivePlayers[playerIndex].Hand.Remove(action.PlayedCard);
+            var actor = alivePlayers[playerIndex];
+            if (!actor.Hand.Remove(action.PlayedCard))
+                throw new InvalidOperationException("The selected card is not in the active player's hand.");
 
-            if (action.target == -2)
-            {
-                Deck.DiscardCard(action.PlayedCard, -1, -1);
-                return null;
-            }
-            else if (action.PlayedCard.Color != CardBangColor.Blue)
-            {
-                Deck.DiscardCard(action.PlayedCard, alivePlayers[playerIndex].Id, action.target);
-            }
-
+            if (action.PlayedCard.Color != CardBangColor.Blue)
+                Deck.DiscardCard(action.PlayedCard, actor.Id, action.target);
             if (action.PlayedCard.Color == CardBangColor.Blue)
             {
                 if (action.PlayedCard.IsGun())
@@ -455,12 +435,6 @@ namespace BangSimulatorLib.Game
                     || action.PlayedCard.Type == CardBangType.scope
                     || action.PlayedCard.Type == CardBangType.Mustang)
                 {
-                    var potencialBlue = alivePlayers[playerIndex].CardsInPlay.FirstOrDefault(c => c.Type == action.PlayedCard.Type);
-                    if (potencialBlue != null)
-                    {
-                        Deck.DiscardCard(potencialBlue, -1, -1);
-                        alivePlayers[playerIndex].CardsInPlay.Remove(potencialBlue);
-                    }
 
                     alivePlayers[playerIndex].CardsInPlay.Add(action.PlayedCard);
 
@@ -474,7 +448,6 @@ namespace BangSimulatorLib.Game
                 return null;
             }
 
-            var actor = alivePlayers[playerIndex];
             var cause = action.PlayedCard;
             switch (action.PlayedCard.Type)
             {
@@ -490,7 +463,7 @@ namespace BangSimulatorLib.Game
                     return CheckForWin(alivePlayers);
 
                 case CardBangType.CatBalou:
-                    Deck.DiscardCard(TakeRandomCard(GetPlayerById(action.target)), -1, -1);
+                    Deck.DiscardCard(ChooseTargetCard(actor, GetPlayerById(action.target), cause, alivePlayers), -1, -1);
                     break;
 
                 case CardBangType.Duel:
@@ -498,7 +471,7 @@ namespace BangSimulatorLib.Game
                     var opponent = actor;
                     while (Defended(responder, opponent, cause, alivePlayers))
                         (responder, opponent) = (opponent, responder);
-                    ApplyDamage(responder, 1, opponent, cause, alivePlayers, alivePlayers.Count);
+                    ApplyDamage(responder, 1, responder == actor ? null : actor, cause, alivePlayers, alivePlayers.Count);
                     return CheckForWin(alivePlayers);
 
                 case CardBangType.Gatling:
@@ -517,19 +490,20 @@ namespace BangSimulatorLib.Game
                     return CheckForWin(alivePlayers);
 
                 case CardBangType.GeneralStore:
-                    var market = alivePlayers.Select(_ => Deck.DrawCard()).ToList();
+                    var market = new List<Card>();
+                    DrawCards(market, alivePlayers.Count);
                     foreach (var buyer in alivePlayers.Skip(playerIndex).Concat(alivePlayers.Take(playerIndex)))
                     {
+                        if (market.Count == 0)
+                            break;
                         var offers = market.Select(c => new Action { PlayedCard = c, PotencialTargets = [-1] }).ToList();
-                        var pick = buyer.Agent.Step(CreateInfo(buyer, alivePlayers, offers, cause, actor,
-                            DecisionKind.StorePick));
-                        if (pick?.PlayedCard == null || !market.Remove(pick.PlayedCard))
-                            throw new InvalidOperationException("General Store requires an offered card.");
-                        buyer.Hand.Add(pick.PlayedCard);
+                        var pick = AskAction(buyer, alivePlayers, offers, cause, actor, DecisionKind.StorePick).PlayedCard!;
+                        market.Remove(pick);
+                        buyer.Hand.Add(pick);
                     }
                     break;
                 case CardBangType.Panic:
-                    actor.Hand.Add(TakeRandomCard(GetPlayerById(action.target)));
+                    actor.Hand.Add(ChooseTargetCard(actor, GetPlayerById(action.target), cause, alivePlayers));
                     break;
                 case CardBangType.Salon:
                     {
@@ -544,28 +518,10 @@ namespace BangSimulatorLib.Game
                     }
                     break;
                 case CardBangType.Stagecoach:
-                    {
-                        List<Card> cards = new List<Card>();
-                        for (int i = 0; i < 2; i++)
-                        {
-                            cards.Add(Deck.DrawCard());
-                        }
-
-                        alivePlayers[playerIndex].Hand.AddRange(cards);
-
-                    }
+                    DrawCards(actor.Hand, 2);
                     break;
                 case CardBangType.WellsFargo:
-                    {
-                        List<Card> cards = new List<Card>();
-                        for (int i = 0; i < 3; i++)
-                        {
-                            cards.Add(Deck.DrawCard());
-                        }
-
-                        alivePlayers[playerIndex].Hand.AddRange(cards);
-
-                    }
+                    DrawCards(actor.Hand, 3);
                     break;
             }
 
@@ -600,23 +556,26 @@ namespace BangSimulatorLib.Game
         {
             var actions = options.Select(c => new Action { PlayedCard = c, PotencialTargets = [target] }).ToList();
             actions.Add(new Action { PlayedCard = null, PotencialTargets = [-1] });
-            var reply = player.Agent.Step(CreateInfo(player, alive, actions, cause, source, decision));
-            return reply?.PlayedCard != null && reply.target == target &&
-                actions.Any(a => a.PlayedCard == reply.PlayedCard) ? reply.PlayedCard : null;
+            return AskAction(player, alive, actions, cause, source, decision).PlayedCard;
         }
 
         private bool Defended(Player player, Player source, Card cause, List<Player> alive)
         {
             bool dodge = cause.Type is CardBangType.Bang or CardBangType.Gatling;
-            if (dodge && player.HasBarrel())
-            {
-                var drawn = Deck.DrawCard();
-                Deck.DiscardCard(drawn, -1, -1);
-                if (drawn.Suit == CardSuit.Hearts) return true;
-            }
+            var barrel = dodge ? player.CardsInPlay.FirstOrDefault(card => card.Type == CardBangType.Barrel) : null;
+            if (barrel != null && AutomaticBarrel && DrawForCheck()?.Suit == CardSuit.Hearts)
+                return true;
+
             var answer = dodge ? CardBangType.Missed : CardBangType.Bang;
+            var answers = player.Hand.Where(c => c.Type == answer);
             var choice = ChooseResponse(player, source, cause, alive, DecisionKind.Defend,
-                player.Hand.Where(c => c.Type == answer), source.Id);
+                barrel != null && !AutomaticBarrel ? answers.Append(barrel) : answers, source.Id);
+            if (barrel != null && ReferenceEquals(choice, barrel))
+            {
+                if (DrawForCheck()?.Suit == CardSuit.Hearts)
+                    return true;
+                choice = ChooseResponse(player, source, cause, alive, DecisionKind.Defend, answers, source.Id);
+            }
             if (choice == null) return false;
             player.Hand.Remove(choice);
             Deck.DiscardCard(choice, player.Id, -1);
@@ -646,16 +605,17 @@ namespace BangSimulatorLib.Game
             DiscardAll(player);
             if (killer == null) return;
             int killerHandBefore = killer.Hand.Count;
+            int bounty = Math.Min(3, Deck.AvailableCount);
             if (player.Role == PlayerRole.Bandit)
             {
-                for (int i = 0; i < 3; i++) killer.Hand.Add(Deck.DrawCard());
+                DrawCards(killer.Hand, 3);
             }
             else if (killer.Role == PlayerRole.Sheriff && player.Role == PlayerRole.Deputy)
                 DiscardAll(killer);
 
             if (player.Role == PlayerRole.Bandit)
-                verification?.Record(RuleCheck.BanditBounty, turn, killer.Hand.Count == killerHandBefore + 3
-                    ? null : $"P{killer.Id + 1} získal {killer.Hand.Count - killerHandBefore} kariet.");
+                verification?.Record(RuleCheck.BanditBounty, turn, killer.Hand.Count == killerHandBefore + bounty
+                    ? null : $"P{killer.Id + 1} získal {killer.Hand.Count - killerHandBefore} kariet, v balíčku bolo dostupných {bounty}.");
             if (killer.Role == PlayerRole.Sheriff && player.Role == PlayerRole.Deputy)
                 verification?.Record(RuleCheck.SheriffPenalty, turn, killer.Hand.Count == 0 && killer.CardsInPlay.Count == 0
                     ? null : $"Šerifovi ostalo {killer.Hand.Count} v ruke a {killer.CardsInPlay.Count} na stole.");
@@ -706,7 +666,8 @@ namespace BangSimulatorLib.Game
                     CardBangType.CatBalou => (RuleCheck.CatBalouTargets,
                         opponents.Where(p => p.Hand.Count + p.CardsInPlay.Count > 0)),
                     CardBangType.Panic => (RuleCheck.PanicTargets,
-                        InRange(1).Where(p => p.Hand.Count + p.CardsInPlay.Count > 0)),
+                        InRange(1 + (actor.CardsInPlay.Any(card => card.Type == CardBangType.scope) ? 1 : 0))
+                            .Where(p => p.Hand.Count + p.CardsInPlay.Count > 0)),
                     _ => null
                 };
                 if (rule is not { } targetRule) continue;
@@ -734,6 +695,8 @@ namespace BangSimulatorLib.Game
                     verification.Record(RuleCheck.BangTargetsAfterDeath, turn, issue);
                 if (targetRule.Check == RuleCheck.PanicTargets)
                 {
+                    if (actor.HasScope())
+                        verification.Record(RuleCheck.PanicWithScope, turn, issue);
                     foreach (var p in alive.Where(p => expected.Contains(p.Id) && p.Hand.Count == 0))
                         verification.Record(RuleCheck.PanicTableOnly, turn,
                             offered.Contains(p.Id) ? null : $"P{p.Id + 1} má kartu na stole a chýba medzi cieľmi.");
@@ -762,17 +725,16 @@ namespace BangSimulatorLib.Game
         private static bool HasAnyCards(Player player) =>
             player.Hand.Count > 0 || player.CardsInPlay.Count > 0;
 
-        private static Card TakeRandomCard(Player player)
+        private Card ChooseTargetCard(Player actor, Player victim, Card cause, List<Player> alive)
         {
-            int slot = GlobalRnd.Rnd.Next(player.Hand.Count + player.CardsInPlay.Count);
-            var zone = player.Hand;
-            if (slot >= zone.Count)
-            {
-                slot -= zone.Count;
-                zone = player.CardsInPlay;
-            }
-            var card = zone[slot];
-            zone.RemoveAt(slot);
+            var options = victim.CardsInPlay.Select(card => new Action { PlayedCard = card, PotencialTargets = [-1] }).ToList();
+            if (victim.Hand.Count > 0)
+                options.Add(new Action { PotencialTargets = [-1] });
+            var choice = AskAction(actor, alive, options, cause, victim, DecisionKind.CardPick);
+            var zone = choice.PlayedCard == null ? victim.Hand : victim.CardsInPlay;
+            int index = choice.PlayedCard == null ? GlobalRnd.Rnd.Next(zone.Count) : zone.IndexOf(choice.PlayedCard);
+            var card = zone[index];
+            zone.RemoveAt(index);
             return card;
         }
 
@@ -866,7 +828,7 @@ namespace BangSimulatorLib.Game
                 return new GameResoult
                 {
                     WinningRole = PlayerRole.Bandit,
-                    WinningPlayers = [.. bandits]
+                    WinningPlayers = Players.Where(player => player.Role == PlayerRole.Bandit).ToArray()
                 };
             }
             else if (scheriff != null && bandits.Count == 0 && renegad == null)
@@ -874,7 +836,7 @@ namespace BangSimulatorLib.Game
                 return new GameResoult
                 {
                     WinningRole = PlayerRole.Sheriff,
-                    WinningPlayers = [scheriff!, .. deputys]
+                    WinningPlayers = Players.Where(player => player.Role is PlayerRole.Sheriff or PlayerRole.Deputy).ToArray()
                 };
             }
             return null;
