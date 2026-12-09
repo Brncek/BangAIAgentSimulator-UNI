@@ -26,9 +26,10 @@ public partial class PoolTrainingWindow
         Height = 920;
         MinHeight = 800;
         CustomSettings.Visibility = Visibility.Visible;
-        Description.Text = "Train one PPO agent against your selected pool. Four frozen opponents are chosen for each game according to their roles. Overall Elo updates for all participants.";
+        CompositionPanel.Visibility = Visibility.Collapsed;
+        WindowHeading.Text = "Train with pool";
         StartButton.Content = "Train agent";
-        Status.Text = "Choose an existing learner or leave its path empty to train from scratch.";
+        Status.Text = "Ready";
     }
 
     private PoolTrainingRequest CreateRequest(string output, int games, int seed)
@@ -40,7 +41,7 @@ public partial class PoolTrainingWindow
             throw new ArgumentException("Enter a positive number of independent runs and a valid initial Elo.");
         var request = new PoolTrainingRequest
         {
-            Output = output, Python = PythonPath.Text.Trim(), LearnerPath = LearnerPath.Text.Trim(),
+            Output = output, Python = pythonExecutable, LearnerPath = LearnerPath.Text.Trim(),
             Role = (PlayerRole)LearnerRole.SelectedItem, Games = games, Repetitions = repetitions,
             Seed = seed, LearnerElo = initial, Selection = (string)((ComboBoxItem)Selection.SelectedItem).Tag,
             Opponents = opponentChoices.Where(choice => choice.Selected).Select(choice => new PoolOpponent

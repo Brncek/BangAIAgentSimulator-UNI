@@ -14,6 +14,7 @@ internal sealed class SelectedPoolTrainer : IDisposable
     private string state = "Running";
     private string? error;
     private int capped;
+    private readonly TrainingTelemetry telemetry;
     private static readonly PlayerRole[] Roles = [PlayerRole.Sheriff, PlayerRole.Deputy, PlayerRole.Bandit, PlayerRole.Bandit, PlayerRole.Renegade];
 
     public SelectedPoolTrainer(PoolTrainingRequest request)
@@ -23,6 +24,9 @@ internal sealed class SelectedPoolTrainer : IDisposable
         if (Directory.Exists(request.Output) && Directory.EnumerateFileSystemEntries(request.Output).Any())
             throw new IOException("Choose a new or empty output folder.");
         Directory.CreateDirectory(request.Output);
+        telemetry = new TrainingTelemetry(request.Output);
+        if (request.LearnerPath.Length != 0) telemetry.Input(request.LearnerPath);
+        foreach (var opponent in request.Opponents.Where(opponent => opponent.Kind == "Python")) telemetry.Input(opponent.Path);
         var seeds = new Random(request.Seed);
         foreach (var opponent in request.Opponents)
             elo.Register(opponent.Key, opponent.Role, "Frozen opponent", opponent.Elo);
@@ -49,7 +53,9 @@ internal sealed class SelectedPoolTrainer : IDisposable
             {
                 cancellation.ThrowIfCancellationRequested();
                 model.State = "Training";
+                telemetry.Begin(model.Name, model.Role);
                 Save();
+                TrainingProgress.Report(models, model, request.Games);
                 using var learner = new PythonAgent(Console.WriteLine, false, pythonExecutable: request.Python, randomSeed: model.Seed);
                 if (request.LearnerPath.Length != 0) learner.LoadForTraining(request.LearnerPath, 5);
                 learner.SetEval(false);
@@ -91,13 +97,16 @@ internal sealed class SelectedPoolTrainer : IDisposable
                     {
                         var result = new GameEngine(players) { RunVerification = false }.Play();
                         elo.Observe(players.Select(player => identities[player]).ToArray(), result.WinningRole);
+                        telemetry.Observe(model.Name, result, players, identities, elo.Rating(model.Name));
                         if (BangSimulatorLib.Statistics.FactionElo.TeamFor(model.Role) == result.WinningRole) model.Wins++;
                     }
-                    catch (TrainingActionLimitException) { model.CappedGames++; capped++; }
+                    catch (TrainingActionLimitException) { model.CappedGames++; capped++; telemetry.Capped(model.Name); }
                     model.GamesPlayed++;
+                    TrainingProgress.Report(models, model, request.Games);
                     model.ElapsedSeconds = timer.Elapsed.TotalSeconds;
                     if (model.GamesPlayed % 250 == 0 || model.GamesPlayed == request.Games)
                     {
+                        telemetry.Rewards(model.Name, learner.GetRewards());
                         Save();
                         Console.WriteLine($"{model.Name}: {model.GamesPlayed}/{request.Games}, wins {model.Wins}, capped {model.CappedGames}, Elo {elo.Rating(model.Name):F0}, elapsed {timer.Elapsed:g}");
                     }
@@ -107,6 +116,7 @@ internal sealed class SelectedPoolTrainer : IDisposable
                 learner.SaveCheckpoint(destination);
                 model.Sha256 = PoolManifest.HashFile(destination);
                 model.State = "Completed";
+                telemetry.Rewards(model.Name, learner.GetRewards());
                 Save();
                 Console.WriteLine($"Saved final checkpoint: {destination}");
             }
@@ -156,6 +166,8 @@ internal sealed class SelectedPoolTrainer : IDisposable
     private void Save()
     {
         var rows = elo.Snapshot();
+        telemetry.Ratings(rows);
+        telemetry.Save();
         string temporary = Path.Combine(request.Output, "pool.json.tmp");
         File.WriteAllText(temporary, JsonSerializer.Serialize(new
         {
@@ -171,6 +183,7 @@ internal sealed class SelectedPoolTrainer : IDisposable
 
     public void Dispose()
     {
+        telemetry.Dispose();
         foreach (var agent in cache.Values.OfType<IDisposable>()) agent.Dispose();
     }
 }

@@ -1,0 +1,29 @@
+<Window x:Class="BangSimulatorGui.PoolCompositionWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Pool composition" Width="560" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" Style="{DynamicResource PoolWindow}">
+    <Window.Resources><ResourceDictionary><ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="PoolWindowStyles.xaml"/>
+    </ResourceDictionary.MergedDictionaries></ResourceDictionary></Window.Resources>
+    <StackPanel Margin="24">
+        <TextBlock Text="Choose your agents" FontSize="22" FontWeight="SemiBold"/>
+        <TextBlock Text="Set the number of models to train in each stage." Foreground="#64748B" Margin="0,6,0,18"/>
+        <Border Style="{StaticResource Card}">
+            <Grid x:Name="CountsGrid">
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="145"/><ColumnDefinition Width="145"/></Grid.ColumnDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="42"/><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                <TextBlock Text="Role" Foreground="#64748B"/>
+                <TextBlock Grid.Column="1" Text="1 · Against Scripted" FontWeight="SemiBold"/>
+                <TextBlock Grid.Column="2" Text="2 · Against pool" FontWeight="SemiBold"/>
+            </Grid>
+        </Border>
+        <TextBlock Text="Stage 2 uses frozen models from stage 1. Set all stage 2 counts to zero to train only against Scripted." TextWrapping="Wrap" Foreground="#64748B" Margin="0,14,0,0"/>
+        <TextBlock x:Name="Summary" Margin="0,14,0,0" FontWeight="SemiBold"/>
+        <TextBlock x:Name="Error" Margin="0,8,0,0" Foreground="#A4262C" TextWrapping="Wrap"/>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
+            <Button Content="Cancel" IsCancel="True" Margin="0,0,8,0"/>
+            <Button Content="Apply" IsDefault="True" Style="{StaticResource Primary}" Click="Apply_Click"/>
+        </StackPanel>
+    </StackPanel>
+</Window>

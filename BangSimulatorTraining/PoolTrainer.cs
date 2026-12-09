@@ -15,10 +15,13 @@ internal sealed class PoolTrainer : IDisposable
     private readonly string manifestPath;
     private readonly Dictionary<string, PythonAgent> opponents = [];
     private readonly PoolElo elo = new();
+    private readonly TrainingTelemetry telemetry;
 
     public PoolTrainer(PoolOptions options)
     {
         this.options = options;
+        var composition = options.Composition ?? new PoolComposition();
+        composition.Validate();
         if (Directory.Exists(options.Output) && Directory.EnumerateFileSystemEntries(options.Output).Any())
             throw new IOException("Choose a new or empty output folder for this pool.");
         Directory.CreateDirectory(options.Output);
@@ -27,8 +30,8 @@ internal sealed class PoolTrainer : IDisposable
         var models = new List<PoolModel>();
         foreach (var (stage, counts) in new[]
         {
-            ("scripted", new[] { 2, 2, 4, 2 }),
-            ("trained", new[] { 1, 1, 2, 1 })
+            ("scripted", composition.Scripted),
+            ("trained", composition.Trained)
         })
         {
             foreach (var role in Enum.GetValues<PlayerRole>())
@@ -67,8 +70,8 @@ internal sealed class PoolTrainer : IDisposable
             if (source.StateSize != manifest.StateSize || source.ActionSize != manifest.ActionSize)
                 throw new InvalidDataException("Source pool observation/action dimensions do not match the current engine.");
             var imports = source.Models.Where(model => model.Stage == "scripted" && model.State == "Completed").ToArray();
-            if (imports.Length != 10)
-                throw new InvalidDataException("Source pool must contain all 10 completed stage-one models.");
+            if (imports.Length != models.Count(model => model.Stage == "scripted"))
+                throw new InvalidDataException("Source pool must contain the requested completed stage-one models.");
             foreach (var imported in imports)
             {
                 if (Path.GetFileName(imported.Name) != imported.Name)
@@ -84,19 +87,20 @@ internal sealed class PoolTrainer : IDisposable
                 models[index] = imported;
                 File.Copy(Path.Combine(sourcePool, imported.Name), Path.Combine(options.Output, imported.Name));
             }
-            Console.WriteLine("Imported 10 completed models. Historical Elo was not reconstructed; this run starts Elo at 1500.");
+            Console.WriteLine($"Imported {imports.Length} completed models. Historical Elo was not reconstructed; this run starts Elo at 1500.");
         }
         // Claim the run before starting Python, even if two invocations race.
         using var stream = new FileStream(manifestPath, FileMode.CreateNew, FileAccess.Write);
         JsonSerializer.Serialize(stream, manifest, PoolManifest.JsonOptions);
+        telemetry = new TrainingTelemetry(options.Output);
     }
 
     public void Run(CancellationToken cancellation)
     {
         Console.WriteLine($"Output: {options.Output}");
-        Console.WriteLine($"15 fresh agents, {options.Games} match attempts each; {(long)options.Games * 15} total.");
-        Console.WriteLine("Stage 1: 2 Sheriff, 4 Bandit, 2 Deputy, 2 Renegade against four Scripted opponents.");
-        Console.WriteLine("Stage 2: 1 Sheriff, 2 Bandit, 1 Deputy, 1 Renegade against frozen stage-one models.");
+        Console.WriteLine($"{manifest.Models.Count} agents, {options.Games} match attempts each; {(long)options.Games * manifest.Models.Count} total.");
+        Console.WriteLine($"Stage 1: {manifest.Models.Count(model => model.Stage == "scripted")} agents against Scripted.");
+        Console.WriteLine($"Stage 2: {manifest.Models.Count(model => model.Stage == "trained")} agents against frozen stage-one models.");
         try
         {
             foreach (var model in manifest.Models)
@@ -130,9 +134,11 @@ internal sealed class PoolTrainer : IDisposable
 
     private void Train(PoolModel model, CancellationToken cancellation)
     {
-        Console.WriteLine($"\n[{manifest.Models.IndexOf(model) + 1}/15] {model.Name}");
+        Console.WriteLine($"\n[{manifest.Models.IndexOf(model) + 1}/{manifest.Models.Count}] {model.Name}");
         model.State = "Training";
+        telemetry.Begin(model.Name, model.Role);
         SaveManifest();
+        TrainingProgress.Report(manifest.Models, model, options.Games);
         var timer = Stopwatch.StartNew();
         using var learner = new PythonAgent(line => Console.WriteLine($"[{model.Name}] {line}"),
             false, pythonExecutable: options.Python, randomSeed: model.Seed);
@@ -150,6 +156,7 @@ internal sealed class PoolTrainer : IDisposable
             {
                 var result = new GameEngine(players) { RunVerification = false }.Play();
                 elo.Observe(players.Select(player => identities[player]).ToArray(), result.WinningRole);
+                telemetry.Observe(model.Name, result, players, identities, elo.Rating(model.Name));
                 PlayerRole team = model.Role == PlayerRole.Deputy ? PlayerRole.Sheriff : model.Role;
                 if (result.WinningRole == team)
                     model.Wins++;
@@ -157,11 +164,14 @@ internal sealed class PoolTrainer : IDisposable
             catch (TrainingActionLimitException)
             {
                 model.CappedGames++;
+                telemetry.Capped(model.Name);
             }
             model.GamesPlayed++;
+            TrainingProgress.Report(manifest.Models, model, options.Games);
             if (model.GamesPlayed % 250 == 0 || model.GamesPlayed == options.Games)
             {
                 model.ElapsedSeconds = timer.Elapsed.TotalSeconds;
+                telemetry.Rewards(model.Name, learner.GetRewards());
                 SaveManifest();
                 Console.WriteLine($"{model.Name}: {model.GamesPlayed}/{options.Games}, " +
                     $"wins {model.Wins}, capped {model.CappedGames}, elapsed {timer.Elapsed:g}");
@@ -174,6 +184,7 @@ internal sealed class PoolTrainer : IDisposable
         model.Sha256 = PoolManifest.HashFile(destination);
         model.ElapsedSeconds = timer.Elapsed.TotalSeconds;
         model.State = "Completed";
+        telemetry.Rewards(model.Name, learner.GetRewards());
         SaveManifest();
         Console.WriteLine($"Saved final checkpoint: {destination}");
     }
@@ -226,6 +237,7 @@ internal sealed class PoolTrainer : IDisposable
         agent = new PythonAgent(Console.WriteLine, false, pythonExecutable: options.Python);
         try
         {
+            telemetry.Input(Path.Combine(options.Output, model.Name));
             agent.LoadForEvaluation(Path.Combine(options.Output, model.Name), Roles.Length);
             opponents.Add(model.Name, agent);
             return agent;
@@ -240,6 +252,8 @@ internal sealed class PoolTrainer : IDisposable
     private void SaveManifest()
     {
         manifest.OverallElo = elo.Snapshot();
+        telemetry.Ratings(manifest.OverallElo);
+        telemetry.Save();
         string temporary = manifestPath + ".tmp";
         File.WriteAllText(temporary, JsonSerializer.Serialize(manifest, PoolManifest.JsonOptions));
         File.Move(temporary, manifestPath, overwrite: true);
@@ -250,6 +264,7 @@ internal sealed class PoolTrainer : IDisposable
 
     public void Dispose()
     {
+        telemetry.Dispose();
         foreach (var agent in opponents.Values)
             agent.Dispose();
     }

@@ -12,6 +12,7 @@ if (args.Length == 1 && args[0] is "--help" or "-h")
     Console.WriteLine("Usage: BangSimulatorTraining --output FOLDER [--games 3000] [--seed 42] [--python EXECUTABLE] [--max-actions 5000]");
     Console.WriteLine("Creates 10 fresh agents against Scripted, then 5 fresh agents against frozen stage-one agents.");
     Console.WriteLine("Games is the number of match attempts per agent. Capped matches are reported separately.");
+    Console.WriteLine("Optional: --scripted-counts 2,2,4,2 --trained-counts 1,1,2,1 (Sheriff,Deputy,Bandit,Renegade).");
     return 0;
 }
 
@@ -48,7 +49,7 @@ try
     using var trainer = new PoolTrainer(options);
     ListenForCancellation(cancellation);
     trainer.Run(cancellation.Token);
-    Console.WriteLine($"Pool complete: 15 checkpoints in {options.Output}");
+    Console.WriteLine($"Pool complete: {(options.Composition ?? new PoolComposition()).Total} checkpoints in {options.Output}");
     return 0;
 }
 catch (OperationCanceledException)
@@ -72,7 +73,8 @@ static void ListenForCancellation(CancellationTokenSource cancellation)
     });
 }
 
-internal sealed record PoolOptions(string Output, string Python, int Games, int Seed, int MaxActions, string? SourcePool = null)
+internal sealed record PoolOptions(string Output, string Python, int Games, int Seed, int MaxActions, string? SourcePool = null,
+    PoolComposition? Composition = null)
 {
     public static PoolOptions Parse(string[] args)
     {
@@ -82,6 +84,7 @@ internal sealed record PoolOptions(string Output, string Python, int Games, int 
         int seed = 42;
         int maxActions = 5000;
         string? sourcePool = null;
+        var composition = new PoolComposition();
         for (int index = 0; index < args.Length; index += 2)
         {
             if (index + 1 >= args.Length)
@@ -91,6 +94,8 @@ internal sealed record PoolOptions(string Output, string Python, int Games, int 
             {
                 case "--output": output = Path.GetFullPath(value); break;
                 case "--source-pool": sourcePool = Path.GetFullPath(value); break;
+                case "--scripted-counts": composition.Scripted = ParseCounts(value); break;
+                case "--trained-counts": composition.Trained = ParseCounts(value); break;
                 case "--python":
                     python = value.Contains('/') || value.Contains('\\') ? Path.GetFullPath(value) : value;
                     break;
@@ -104,8 +109,17 @@ internal sealed record PoolOptions(string Output, string Python, int Games, int 
             }
         }
 
+        composition.Validate();
         return new PoolOptions(output ?? throw new ArgumentException("Specify --output FOLDER."),
-            python, games, seed, maxActions, sourcePool);
+            python, games, seed, maxActions, sourcePool, composition);
+    }
+
+    private static int[] ParseCounts(string value)
+    {
+        var fields = value.Split(',');
+        if (fields.Length != 4 || fields.Any(field => !int.TryParse(field, out int count) || count < 0))
+            throw new ArgumentException("Agent counts must be Sheriff,Deputy,Bandit,Renegade, for example 2,2,4,2.");
+        return fields.Select(int.Parse).ToArray();
     }
 
     private static int PositiveInt(string value, string name)

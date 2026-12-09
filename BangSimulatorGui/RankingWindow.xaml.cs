@@ -21,10 +21,12 @@ public partial class RankingWindow : Window
     {
         InitializeComponent();
         this.sessionEloProvider = sessionEloProvider;
-        string python = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Python", "pythoncore-3.15-64", "python.exe");
-        if (File.Exists(python))
-            PythonExecutable.Text = python;
+        PythonExecutable.Text = PythonRuntimeLocator.Resolve();
+        CheckpointFolder.TextChanged += (_, _) =>
+        {
+            if (Directory.Exists(CheckpointFolder.Text)) FolderName.Text = new DirectoryInfo(CheckpointFolder.Text).Name;
+            FolderName.ToolTip = CheckpointFolder.Text;
+        };
 
         for (var folder = new DirectoryInfo(AppContext.BaseDirectory); folder is not null; folder = folder.Parent)
         {
@@ -54,13 +56,13 @@ public partial class RankingWindow : Window
     private async void Run_Click(object sender, RoutedEventArgs e)
     {
         string folder = CheckpointFolder.Text.Trim();
-        string python = PythonExecutable.Text.Trim();
+        string python = PythonRuntimeLocator.Resolve();
         string method = (string)((ComboBoxItem)Method.SelectedItem).Tag;
         bool uncertainty = method is "uncertainty" or "comparison";
         if (!Directory.Exists(folder) || python.Length == 0 ||
             !int.TryParse(GameLimit.Text, out int games) || games <= 0)
         {
-            Status.Text = "Choose a checkpoint folder, a Python executable, and a positive game limit.";
+            Status.Text = "Choose a checkpoint folder and a positive game limit.";
             return;
         }
 
@@ -97,6 +99,7 @@ public partial class RankingWindow : Window
             "--batch", Math.Min(games, 50).ToString(CultureInfo.InvariantCulture),
             "--precision", precision.ToString(CultureInfo.InvariantCulture),
             "--python", python
+            , "--seed", "42"
         })
             start.ArgumentList.Add(argument);
         string role = (string)((ComboBoxItem)RankRole.SelectedItem).Tag;
@@ -124,6 +127,7 @@ public partial class RankingWindow : Window
 
         try
         {
+            ResetExport(folder, method, games, precision, python);
             using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the ranking worker.");
             worker = process;
             try
@@ -134,6 +138,7 @@ public partial class RankingWindow : Window
                 {
                     latest = JsonSerializer.Deserialize<RankingProgress>(line)
                         ?? throw new InvalidDataException("The ranking worker returned an empty update.");
+                    RecordProgress(latest, games);
                     if (!closed)
                     {
                         Leaderboard.ItemsSource = latest.Rows.Select(row => WithSessionElo(row, folder)).ToArray();
@@ -177,6 +182,7 @@ public partial class RankingWindow : Window
             SettingsPanel.IsEnabled = true;
             RunButton.IsEnabled = true;
             CancelButton.IsEnabled = false;
+            ExportButton.IsEnabled = history.Count > 0;
         }
     }
 

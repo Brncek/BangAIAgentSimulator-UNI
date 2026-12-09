@@ -1,1 +1,0 @@
-.\Train-AgentPool.ps1 -Python "$env:LOCALAPPDATA\Python\pythoncore-3.15-64\python.exe"
