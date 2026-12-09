@@ -33,8 +33,6 @@
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="218"/>
                 <ColumnDefinition Width="12"/>
-                <ColumnDefinition Width="305"/>
-                <ColumnDefinition Width="12"/>
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
 
@@ -62,110 +60,226 @@
                 </DockPanel>
             </Border>
 
-            <Border Grid.Column="2" Style="{StaticResource SurfacePanel}" Padding="12">
-                <DockPanel x:Name="Editor" local:HelpWindow.Topic="StatisticsEditor">
-                    <StackPanel DockPanel.Dock="Top">
-                        <TextBlock Text="Template settings" Style="{StaticResource SectionTitle}"/>
-                        <WrapPanel>
-                            <Button x:Name="SaveTemplateButton" Content="Save changes" Click="SaveTemplate_Click"
-                                    Style="{StaticResource PrimaryButton}" Margin="0,0,6,0"/>
-                            <Button x:Name="RevertTemplateButton" Content="Revert changes" Click="RevertTemplate_Click"
-                                    ToolTip="Restore the last saved settings for this template"/>
-                        </WrapPanel>
-                        <TextBlock x:Name="DraftStatus" Text="Unsaved changes" Visibility="Hidden"
-                                   Style="{StaticResource MutedText}" Margin="0,3,0,7"/>
-                    </StackPanel>
-                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                        <StackPanel Margin="0,0,6,0">
-                            <TextBlock Text="Name"/>
-                            <TextBox x:Name="NameBox" TextChanged="Editor_Changed" Margin="0,3,0,8"/>
-                            <TextBlock Text="Data source"/>
-                            <ComboBox x:Name="SourceBox" SelectionChanged="Source_Changed" Margin="0,3,0,3"
-                                      local:HelpWindow.Topic="StatisticsSources"/>
-                            <TextBlock x:Name="SourceDetail" Style="{StaticResource MutedText}" FontSize="11" Margin="0,0,0,8"/>
-                            <TextBlock Text="Metric"/>
-                            <ComboBox x:Name="MetricBox" SelectionChanged="Editor_Changed" Margin="0,3,0,8"/>
-                            <TextBlock Text="Calculation"/>
-                            <ComboBox x:Name="OperationBox" SelectionChanged="Editor_Changed" Margin="0,3,0,8"/>
-                            <TextBlock Text="Group by"/>
-                            <ComboBox x:Name="GroupBox" SelectionChanged="Editor_Changed" Margin="0,3,0,8"/>
-                            <TextBlock Text="Split by (series or heatmap rows)"/>
-                            <ComboBox x:Name="SeriesBox" SelectionChanged="Editor_Changed" Margin="0,3,0,8"/>
-                            <StackPanel x:Name="BlockPanel" Visibility="Collapsed">
-                                <TextBlock Text="Games per block"/>
-                                <TextBox x:Name="BlockBox" Text="100" TextChanged="Editor_Changed" Margin="0,3,0,8"/>
+            <Grid Grid.Column="2">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="295" MinHeight="208"/>
+                    <RowDefinition Height="10"/>
+                    <RowDefinition Height="*" MinHeight="172"/>
+                </Grid.RowDefinitions>
+                <Border Style="{StaticResource SurfacePanel}" Padding="12">
+                    <DockPanel x:Name="Editor" local:HelpWindow.Topic="StatisticsEditor">
+                        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <TextBlock x:Name="DraftStatus" Text="Unsaved changes" Visibility="Hidden"
+                                           Style="{StaticResource MutedText}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                <Button x:Name="SaveTemplateButton" Content="Save changes" Click="SaveTemplate_Click"
+                                        Style="{StaticResource PrimaryButton}" Margin="0,0,6,0"/>
+                                <Button x:Name="RevertTemplateButton" Content="Revert changes" Click="RevertTemplate_Click"/>
                             </StackPanel>
-                            <TextBlock Text="Show as"/>
-                            <ComboBox x:Name="ViewBox" SelectionChanged="Editor_Changed" Margin="0,3,0,8"/>
+                            <TextBlock DockPanel.Dock="Left" Text="Template name" FontWeight="SemiBold"
+                                       VerticalAlignment="Center" Margin="0,0,9,0"/>
+                            <TextBox x:Name="NameBox" TextChanged="Editor_Changed" Margin="0,0,9,0"
+                                     AutomationProperties.Name="Template name"/>
+                        </DockPanel>
+                        <TabControl x:Name="BuilderTabs">
+                            <TabItem Header="1   Data" local:HelpWindow.Topic="StatisticsSources">
+                                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                              local:HelpWindow.Topic="StatisticsSources">
+                                    <StackPanel Margin="12,9">
+                                        <WrapPanel Margin="0,0,0,8">
+                                            <RadioButton x:Name="SummaryModeButton" GroupName="Goal" Checked="Query_Changed" Margin="0,0,24,4">
+                                                <StackPanel>
+                                                    <TextBlock Text="Summarize" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="Calculate totals, averages and charts." Style="{StaticResource MutedText}" FontSize="11"/>
+                                                </StackPanel>
+                                            </RadioButton>
+                                            <RadioButton x:Name="RowsModeButton" GroupName="Goal" Checked="Query_Changed" Margin="0,0,0,4">
+                                                <StackPanel>
+                                                    <TextBlock Text="List rows (UNION ALL)" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="Append each record across games and sources." Style="{StaticResource MutedText}" FontSize="11"/>
+                                                </StackPanel>
+                                            </RadioButton>
+                                        </WrapPanel>
+                                        <WrapPanel>
+                                            <StackPanel Width="260" Margin="0,0,16,6" local:HelpWindow.Topic="StatisticsSources">
+                                                <TextBlock Text="Data source" FontWeight="SemiBold"/>
+                                                <ComboBox x:Name="SourceBox" SelectionChanged="Query_Changed" Margin="0,3,0,3"/>
+                                                <TextBlock x:Name="SourceDetail" Style="{StaticResource MutedText}" FontSize="11"/>
+                                            </StackPanel>
+                                            <StackPanel Margin="0,0,16,6">
+                                                <CheckBox x:Name="LimitGamesCheck" Content="Limit to a game range" Checked="Editor_Changed"
+                                                          Unchecked="Editor_Changed" Margin="0,1,0,4"/>
+                                                <StackPanel x:Name="RangePanel" Orientation="Horizontal" Visibility="Collapsed">
+                                                    <TextBlock Text="From" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                                    <TextBox x:Name="FirstGameBox" Width="62" TextChanged="Editor_Changed"
+                                                             AutomationProperties.Name="First game" Margin="0,0,10,0"/>
+                                                    <TextBlock Text="To" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                                    <TextBox x:Name="LastGameBox" Width="62" TextChanged="Editor_Changed"
+                                                             AutomationProperties.Name="Last game"/>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </WrapPanel>
+                                        <StackPanel x:Name="AdditionalSourcesPanel" Visibility="Collapsed" Margin="0,3,0,0">
+                                            <TextBlock Text="Also append rows from" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                                            <WrapPanel x:Name="AdditionalSourcesChoices"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </TabItem>
+                            <TabItem Header="2   Filters" local:HelpWindow.Topic="StatisticsFilters">
+                                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                              local:HelpWindow.Topic="StatisticsFilters">
+                                    <StackPanel Margin="12,9">
+                                        <DockPanel Margin="0,0,0,6">
+                                            <Button x:Name="FiltersHelpButton" DockPanel.Dock="Right" Style="{StaticResource HelpButton}"/>
+                                            <TextBlock x:Name="FilterSummary" Text="All rows are included." Style="{StaticResource MutedText}"
+                                                       VerticalAlignment="Center"/>
+                                        </DockPanel>
+                                        <WrapPanel Margin="0,0,0,6">
+                                            <StackPanel Width="205" Margin="0,0,8,4">
+                                                <TextBlock Text="Field"/>
+                                                <ComboBox x:Name="FilterFieldBox" SelectionChanged="Filter_Changed"
+                                                          AutomationProperties.Name="Filter field"/>
+                                            </StackPanel>
+                                            <StackPanel Width="135" Margin="0,0,8,4">
+                                                <TextBlock Text="Condition"/>
+                                                <ComboBox x:Name="ComparisonBox" SelectionChanged="Filter_Changed"
+                                                          AutomationProperties.Name="Filter condition"/>
+                                            </StackPanel>
+                                            <StackPanel Width="155" Margin="0,0,8,4">
+                                                <TextBlock Text="Value"/>
+                                                <ComboBox x:Name="FilterValueBox" IsEditable="True" IsTextSearchEnabled="False"
+                                                          AutomationProperties.Name="Filter value"/>
+                                            </StackPanel>
+                                            <Button Content="Add filter" Click="AddFilter_Click" VerticalAlignment="Bottom" Margin="0,0,0,4"/>
+                                        </WrapPanel>
+                                        <DockPanel>
+                                            <Button DockPanel.Dock="Right" Content="Remove selected" Click="RemoveFilter_Click"
+                                                    VerticalAlignment="Top" Margin="8,0,0,0"/>
+                                            <ListBox x:Name="FilterList" MaxHeight="76" MinHeight="30"
+                                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
+                                        </DockPanel>
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </TabItem>
+                            <TabItem Header="3   Output" local:HelpWindow.Topic="StatisticsEditor">
+                                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                    <Grid Margin="12,9">
+                                        <StackPanel x:Name="SummaryOutput">
+                                            <WrapPanel>
+                                                <StackPanel Width="150" Margin="0,0,10,8">
+                                                    <TextBlock Text="Calculate"/>
+                                                    <ComboBox x:Name="OperationBox" SelectionChanged="Editor_Changed"/>
+                                                </StackPanel>
+                                                <StackPanel Width="255" Margin="0,0,10,8">
+                                                    <TextBlock Text="Metric"/>
+                                                    <ComboBox x:Name="MetricBox" SelectionChanged="Editor_Changed"/>
+                                                </StackPanel>
+                                                <StackPanel Width="159" Margin="0,0,10,8">
+                                                    <TextBlock Text="Show as"/>
+                                                    <ComboBox x:Name="ViewBox" SelectionChanged="Editor_Changed"/>
+                                                </StackPanel>
+                                            </WrapPanel>
+                                            <WrapPanel>
+                                                <StackPanel Width="195" Margin="0,0,10,5">
+                                                    <TextBlock Text="Group by"/>
+                                                    <ComboBox x:Name="GroupBox" SelectionChanged="Editor_Changed"/>
+                                                </StackPanel>
+                                                <StackPanel Width="195" Margin="0,0,10,5">
+                                                    <TextBlock Text="Separate series by"/>
+                                                    <ComboBox x:Name="SeriesBox" SelectionChanged="Editor_Changed"/>
+                                                </StackPanel>
+                                                <StackPanel x:Name="BlockPanel" Width="140" Visibility="Collapsed">
+                                                    <TextBlock Text="Games per block"/>
+                                                    <TextBox x:Name="BlockBox" Text="100" TextChanged="Editor_Changed"/>
+                                                </StackPanel>
+                                            </WrapPanel>
+                                        </StackPanel>
+                                        <StackPanel x:Name="RowsOutput" Visibility="Collapsed">
+                                            <DockPanel Margin="0,0,0,7">
+                                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                                    <Button Content="Default columns" Click="DefaultColumns_Click" Margin="0,0,6,0"/>
+                                                    <Button Content="All columns" Click="AllColumns_Click"/>
+                                                </StackPanel>
+                                                <TextBlock Text="Columns to show" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            </DockPanel>
+                                            <WrapPanel x:Name="ColumnChoices"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </ScrollViewer>
+                            </TabItem>
+                        </TabControl>
+                    </DockPanel>
+                </Border>
+                <GridSplitter Grid.Row="1" Height="8" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                              Background="{StaticResource Stroke}" ResizeDirection="Rows" ResizeBehavior="PreviousAndNext"
+                              AutomationProperties.Name="Resize the template builder"/>
 
-                            <Separator Margin="0,5,0,10"/>
-                            <DockPanel local:HelpWindow.Topic="StatisticsFilters">
-                                <Button x:Name="FiltersHelpButton" DockPanel.Dock="Right" Style="{StaticResource HelpButton}"/>
-                                <TextBlock Text="Filters" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                            </DockPanel>
-                            <ListBox x:Name="FilterList" MaxHeight="120" MinHeight="25" Margin="0,6,0,5"
-                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled" local:HelpWindow.Topic="StatisticsFilters">
-                                <ListBox.ItemTemplate>
-                                    <DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" Padding="2,3"/></DataTemplate>
-                                </ListBox.ItemTemplate>
-                            </ListBox>
-                            <Button Content="Remove filter" Click="RemoveFilter_Click" HorizontalAlignment="Left" Margin="0,0,0,7"
-                                    local:HelpWindow.Topic="StatisticsFilters"/>
-                            <ComboBox x:Name="FilterFieldBox" Margin="0,0,0,5" AutomationProperties.Name="Filter field"
-                                      SelectionChanged="Filter_Changed" local:HelpWindow.Topic="StatisticsFilters"/>
-                            <ComboBox x:Name="ComparisonBox" Margin="0,0,0,5" AutomationProperties.Name="Filter condition"
-                                      SelectionChanged="Filter_Changed" local:HelpWindow.Topic="StatisticsFilters"/>
-                            <ComboBox x:Name="FilterValueBox" Margin="0,0,0,5" AutomationProperties.Name="Filter value"
-                                      IsEditable="True" IsTextSearchEnabled="False" local:HelpWindow.Topic="StatisticsFilters"/>
-                            <Button Content="Add filter" Click="AddFilter_Click" HorizontalAlignment="Left" local:HelpWindow.Topic="StatisticsFilters"/>
-                        </StackPanel>
-                    </ScrollViewer>
-                </DockPanel>
-            </Border>
-
-            <Border Grid.Column="4" Style="{StaticResource SurfacePanel}" Padding="12" local:HelpWindow.Topic="StatisticsResults">
-                <Grid>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="*"/>
-                    </Grid.RowDefinitions>
-                    <WrapPanel Margin="0,0,0,8">
-                        <Button x:Name="RenderButton" Content="Render template" Click="Render_Click"
-                                Style="{StaticResource PrimaryButton}" Margin="0,0,6,4"/>
-                        <Button x:Name="RenderAllButton" Content="Calculate all" Click="RenderAll_Click" Margin="0,0,6,4"
-                                ToolTip="Calculate all saved templates"/>
-                    </WrapPanel>
-                    <TextBlock Grid.Row="1" x:Name="ResultHeading" Style="{StaticResource SectionTitle}" TextWrapping="Wrap"/>
-                    <TabControl Grid.Row="2" x:Name="PreviewTabs">
-                        <TabItem x:Name="TableTab" Header="Table">
-                            <DataGrid x:Name="ResultGrid" IsReadOnly="True" AutoGenerateColumns="False"
-                                      CanUserAddRows="False" EnableRowVirtualization="True"
-                                      HeadersVisibility="Column" GridLinesVisibility="Horizontal">
-                                <DataGrid.Columns>
-                                    <DataGridTextColumn x:Name="GroupColumn" Header="Group" Binding="{Binding Group.Text}" Width="Auto"/>
-                                    <DataGridTextColumn x:Name="SeriesColumn" Header="Series" Binding="{Binding Series.Text}" Width="Auto"/>
-                                    <DataGridTextColumn Header="Value" Binding="{Binding Value, StringFormat=0.####}" Width="Auto"/>
-                                    <DataGridTextColumn Header="Rows" Binding="{Binding Samples}" Width="Auto"/>
-                                    <DataGridTextColumn x:Name="GamesColumn" Header="Games" Binding="{Binding Games}" Width="Auto"/>
-                                    <DataGridTextColumn x:Name="WeightColumn" Header="Sample weight" Binding="{Binding Weight, StringFormat=0.####}" Width="Auto"/>
-                                    <DataGridTextColumn x:Name="EvidenceColumn" Header="First violation" Binding="{Binding Evidence}" Width="*">
-                                        <DataGridTextColumn.ElementStyle>
-                                            <Style TargetType="TextBlock">
-                                                <Setter Property="TextWrapping" Value="Wrap"/>
-                                                <Setter Property="MinWidth" Value="180"/>
-                                            </Style>
-                                        </DataGridTextColumn.ElementStyle>
-                                    </DataGridTextColumn>
-                                </DataGrid.Columns>
-                            </DataGrid>
-                        </TabItem>
-                        <TabItem x:Name="ChartTab" Header="Chart">
-                            <ContentControl x:Name="ChartHost"/>
-                        </TabItem>
-                    </TabControl>
-                </Grid>
-            </Border>
+                <Border Grid.Row="2" Style="{StaticResource SurfacePanel}" Padding="12" local:HelpWindow.Topic="StatisticsResults">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <WrapPanel Margin="0,0,0,8">
+                            <Button x:Name="RenderButton" Content="Run preview" Click="Render_Click"
+                                    Style="{StaticResource PrimaryButton}" Margin="0,0,6,4"/>
+                            <Button x:Name="RenderAllButton" Content="Calculate all" Click="RenderAll_Click" Margin="0,0,6,4"
+                                    ToolTip="Calculate all saved templates"/>
+                            <Button x:Name="ExportRowsButton" Content="Export rows as CSV" Click="ExportRows_Click"
+                                    Visibility="Collapsed" Margin="0,0,6,4"/>
+                            <TextBlock x:Name="QuerySummary" Style="{StaticResource MutedText}" VerticalAlignment="Center"
+                                       Margin="6,0,0,4"/>
+                        </WrapPanel>
+                        <TextBlock Grid.Row="1" x:Name="ResultHeading" Style="{StaticResource SectionTitle}" TextWrapping="Wrap"/>
+                        <TabControl Grid.Row="2" x:Name="PreviewTabs">
+                            <TabItem x:Name="TableTab" Header="Table">
+                                <Grid>
+                                    <DataGrid x:Name="ResultGrid" IsReadOnly="True" AutoGenerateColumns="False"
+                                              CanUserAddRows="False" EnableRowVirtualization="True"
+                                              HeadersVisibility="Column" GridLinesVisibility="Horizontal">
+                                        <DataGrid.Columns>
+                                            <DataGridTextColumn x:Name="GroupColumn" Header="Group" Binding="{Binding Group.Text}" Width="Auto"/>
+                                            <DataGridTextColumn x:Name="SeriesColumn" Header="Series" Binding="{Binding Series.Text}" Width="Auto"/>
+                                            <DataGridTextColumn Header="Value" Binding="{Binding Value, StringFormat=0.####}" Width="Auto"/>
+                                            <DataGridTextColumn Header="Rows" Binding="{Binding Samples}" Width="Auto"/>
+                                            <DataGridTextColumn x:Name="GamesColumn" Header="Games" Binding="{Binding Games}" Width="Auto"/>
+                                            <DataGridTextColumn x:Name="WeightColumn" Header="Sample weight" Binding="{Binding Weight, StringFormat=0.####}" Width="Auto"/>
+                                            <DataGridTextColumn x:Name="EvidenceColumn" Header="First violation" Binding="{Binding Evidence}" Width="*">
+                                                <DataGridTextColumn.ElementStyle>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="TextWrapping" Value="Wrap"/>
+                                                        <Setter Property="MinWidth" Value="180"/>
+                                                    </Style>
+                                                </DataGridTextColumn.ElementStyle>
+                                            </DataGridTextColumn>
+                                        </DataGrid.Columns>
+                                    </DataGrid>
+                                    <DockPanel x:Name="RawPanel" Visibility="Collapsed">
+                                        <DockPanel DockPanel.Dock="Bottom" Margin="6">
+                                            <WrapPanel DockPanel.Dock="Right">
+                                                <Button x:Name="PreviousRowsButton" Content="Previous" Click="PreviousRows_Click" Margin="0,0,5,0"/>
+                                                <TextBox x:Name="RowPageBox" Width="60" AutomationProperties.Name="Page number" Margin="0,0,5,0"/>
+                                                <Button x:Name="GoRowsButton" Content="Go" Click="GoRows_Click" Margin="0,0,5,0"/>
+                                                <Button x:Name="NextRowsButton" Content="Next" Click="NextRows_Click"/>
+                                            </WrapPanel>
+                                            <TextBlock x:Name="RowPageStatus" Style="{StaticResource MutedText}" VerticalAlignment="Center"/>
+                                        </DockPanel>
+                                        <DataGrid x:Name="RawGrid" IsReadOnly="True" AutoGenerateColumns="False" CanUserAddRows="False"
+                                                  EnableRowVirtualization="True" EnableColumnVirtualization="True"
+                                                  HeadersVisibility="Column" CanUserSortColumns="False" GridLinesVisibility="Horizontal"
+                                                  AlternatingRowBackground="#F3F7FA" HorizontalGridLinesBrush="{StaticResource Stroke}"/>
+                                    </DockPanel>
+                                </Grid>
+                            </TabItem>
+                            <TabItem x:Name="ChartTab" Header="Chart">
+                                <ContentControl x:Name="ChartHost"/>
+                            </TabItem>
+                        </TabControl>
+                    </Grid>
+                </Border>
+            </Grid>
         </Grid>
 
         <Border Grid.Row="2" Background="White" Padding="18,10" BorderBrush="{StaticResource Stroke}" BorderThickness="0,1,0,0">

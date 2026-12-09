@@ -27,7 +27,7 @@
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button x:Name="DashboardHelpButton" Style="{StaticResource HelpButton}" Margin="0,0,8,0"/>
                     <Button x:Name="StatisticsTemplatesButton" Content="Statistics templates" Click="StatisticsTemplates_Click"
-                            Margin="0,0,8,0" Padding="16,8"/>
+                            Margin="0,0,8,0" Padding="16,8" local:HelpWindow.Topic="StatisticsGuide"/>
                     <Button x:Name="InspectGameButton" Content="Open game inspector" Click="InspectGame_Click"
                             Style="{StaticResource PrimaryButton}" Padding="16,8"
                             ToolTip="Play one game with the configured agents and inspect each decision"/>
@@ -127,7 +127,9 @@
                         <Button x:Name="ExportResultsButton" Content="Browse run data" Click="BrowseRunData_Click" IsEnabled="False" Margin="0,0,8,0"
                                 local:HelpWindow.Topic="DashboardExport"/>
                         <Button x:Name="SaveChartsButton" Content="Save charts" Click="Save_All_Graphs" IsEnabled="False"
-                                local:HelpWindow.Topic="DashboardExport"/>
+                                Margin="0,0,8,0" local:HelpWindow.Topic="DashboardExport"/>
+                        <Button x:Name="ClearRunDataButton" Content="Clear run data" Click="ClearRunData_Click" IsEnabled="False"
+                                local:HelpWindow.Topic="SqlStatistics"/>
                     </StackPanel>
                 </Grid>
 

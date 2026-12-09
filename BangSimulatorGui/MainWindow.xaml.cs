@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.IO;
 using System.Numerics;
 using System.Reflection.Emit;
@@ -34,12 +34,11 @@ namespace BangSimulatorGui
 
         private Thread? simThread;
         private GameEngine? lastGame;
-        private List<GameResoult> lastResults = [];
         private readonly List<StatTemplate> statisticsTemplates = StatisticsTemplateFile.Defaults();
-        private StatisticsRun? lastStatisticsRun;
+        private readonly StatisticsStore statisticsStore;
         private readonly BatchLog batchLog = new();
-        private readonly List<RunSegment> runSegments = [];
-        private RunRecord? lastRunRecord;
+        private long? activeRunId, latestRunId;
+        private int activeGames, activeSegments;
 
         private bool stopSim = false;
         private Mutex stopSimMutex = new Mutex();
@@ -53,11 +52,31 @@ namespace BangSimulatorGui
 
         private SimulatorSettings settings = new();
 
-        public MainWindow()
+        public MainWindow() : this(StatisticsStore.Local()) { }
+
+        internal MainWindow(StatisticsStore statisticsStore)
         {
+            this.statisticsStore = statisticsStore;
             InitializeComponent();
             InitAgentMenu();
             SetProgress(0, 0);
+            try
+            {
+                statisticsStore.Initialize();
+                if (statisticsStore.Runs().FirstOrDefault() is { } saved)
+                {
+                    latestRunId = saved.Id;
+                    ShowStoredDashboard(saved.Id);
+                    SetProgress(saved.GameCount, saved.GameCount);
+                    RunStatus.Text = $"Loaded run {saved.Id}";
+                }
+            }
+            catch (Exception ex)
+            {
+                RunStatus.Text = "Statistics unavailable";
+                WriteLnToTerminal(ex.Message);
+            }
+            RefreshStoredButtons();
         }
 
         private void InitAgentMenu()
@@ -87,8 +106,16 @@ namespace BangSimulatorGui
 
         private void StatisticsTemplates_Click(object sender, RoutedEventArgs e)
         {
-            new StatisticsTemplatesWindow(statisticsTemplates, lastStatisticsRun) { Owner = this }.ShowDialog();
+            try
+            {
+                new SqlStatisticsWindow(statisticsStore, latestRunId, OpenVisualTemplates) { Owner = this }.ShowDialog();
+            }
+            catch (Exception ex) { WriteLnToTerminal(ex.Message); ResultsTabs.SelectedIndex = 2; }
         }
+
+        private void OpenVisualTemplates(Window owner, long? run) =>
+            new StatisticsTemplatesWindow(statisticsTemplates, run is long id ? statisticsStore.VisualRun(id) : null)
+                { Owner = owner }.ShowDialog();
 
         private void InspectGame_Click(object sender, RoutedEventArgs e)
         {
@@ -162,7 +189,8 @@ namespace BangSimulatorGui
                 batchLog.End();
                 return;
             }
-            runSegments.Clear();
+            activeRunId = null;
+            activeGames = activeSegments = 0;
 
             Start_BT.Visibility = Visibility.Collapsed;
             Stop_BT.Visibility = Visibility.Visible;
@@ -173,7 +201,6 @@ namespace BangSimulatorGui
             SetProgress(0, settings.Rounds);
 
             lastGame = new GameEngine(players.ToArray()!);
-            lastResults = [];
 
             var agentsSetInfo = GetPlayerSettings().Where(s => s.Role != AgentRole.NONE).ToArray();
 
@@ -204,9 +231,9 @@ namespace BangSimulatorGui
                 agents[i].SetAutoSavePath(agentsSetInfo[i].SavePath);
             }
 
-            SetProgress(lastResults.Count, settings.Rounds + lastResults.Count);
+            SetProgress(activeGames, settings.Rounds + activeGames);
 
-            batchLog.Begin(runSegments.Count + 1);
+            batchLog.Begin(activeSegments + 1, reset: true);
             RunGames(settings.Rounds, settings.AvgLen);
         }
 
@@ -239,16 +266,16 @@ namespace BangSimulatorGui
             RunVerificationCheck.IsEnabled = true;
             AutomaticBarrelCheck.IsEnabled = true;
             InspectGameButton.IsEnabled = true;
-            ExportResultsButton.IsEnabled = lastRunRecord != null;
-            SaveChartsButton.IsEnabled = savableGraphs.Count > 0;
-            RunStatus.Text = lastResults.Count == 0 ? "Run stopped" : "Run finished";
+            RefreshStoredButtons();
+            RunStatus.Text = activeGames == 0 ? "Run stopped" : "Run finished";
 
             agentSettings.ForEach(a => a.DisableEdit(false, true));
         }
 
         private void Reset()
         {
-            lastResults = [];
+            activeRunId = null;
+            activeGames = activeSegments = 0;
             lastGame = null;
 
             stopSim = false;
@@ -262,7 +289,7 @@ namespace BangSimulatorGui
             Continue_BT.Visibility = Visibility.Collapsed;
             Stop_BT.Visibility = Visibility.Collapsed;
             ImportSettingsButton.IsEnabled = true;
-            ExportResultsButton.IsEnabled = lastRunRecord != null;
+            ExportResultsButton.IsEnabled = latestRunId != null;
             SaveChartsButton.IsEnabled = false;
             StatisticsPanel.Children.Clear();
             VerificationPanel.Children.Clear();
@@ -470,90 +497,99 @@ namespace BangSimulatorGui
             var game = lastGame!;
             game.RunVerification = settings.RunVerification;
             game.AutomaticBarrel = settings.AutomaticBarrel;
-            RunVerificationCheck.IsEnabled = false;
-            AutomaticBarrelCheck.IsEnabled = false;
-            InspectGameButton.IsEnabled = false;
-            ImportSettingsButton.IsEnabled = false;
-            ExportResultsButton.IsEnabled = false;
-            SaveChartsButton.IsEnabled = false;
+            RunVerificationCheck.IsEnabled = AutomaticBarrelCheck.IsEnabled = false;
+            InspectGameButton.IsEnabled = ImportSettingsButton.IsEnabled = false;
+            ExportResultsButton.IsEnabled = SaveChartsButton.IsEnabled = ClearRunDataButton.IsEnabled = false;
+            StatisticsTemplatesButton.IsEnabled = false;
             Stop_BT.Content = "Stop";
             RunStatus.Text = "Running";
 
-            int previousGames = lastResults.Count;
+            int previousGames = activeGames;
+            var previousRun = activeRunId;
             var segment = CaptureRunSegment(game, previousGames + 1, roundsCount, avgLen);
-            long initialAgentTicks = ProfiledTicks(game);
-            var previousStatistics = lastStatisticsRun;
-
+            long initialTicks = ProfiledTicks(game);
             simThread = new Thread(() =>
             {
-                var elapsed = Stopwatch.StartNew();
-                Exception? runError = null;
+                var timer = Stopwatch.StartNew();
+                Exception? playError = null;
+                long? committedId = null;
+                int completed = 0;
+                StatisticsStore.DashboardData? dashboard = null;
                 try
                 {
+                    using var batch = statisticsStore.Begin(previousRun, segment);
                     for (int i = 0; i < roundsCount; i++)
                     {
-                        lastResults.Add(game.Play());
-                        SetProgress(i + 1 + previousGames, roundsCount + previousGames);
+                        GameResoult result;
+                        try { result = game.Play(); }
+                        catch (Exception ex) { playError = ex; WriteLnToTerminal(ex.ToString()); break; }
 
+                        batch.AddGame(previousGames + ++completed, result);
+                        SetProgress(previousGames + completed, previousGames + roundsCount);
                         stopSimMutex.WaitOne();
                         bool stop = stopSim;
                         stopSimMutex.ReleaseMutex();
                         if (stop) break;
                     }
-                }
-                catch (Exception e)
-                {
-                    runError = e;
-                    WriteLnToTerminal(e.ToString());
-                }
-                elapsed.Stop();
-                var finishedUtc = DateTimeOffset.UtcNow;
-                int completedGames = lastResults.Count - previousGames;
-                double? agentSeconds = segment.ProfileAgentTiming
-                    ? (ProfiledTicks(game) - initialAgentTicks) / (double)Stopwatch.Frequency : null;
+                    timer.Stop();
+                    double? agentSeconds = segment.ProfileAgentTiming
+                        ? (ProfiledTicks(game) - initialTicks) / (double)Stopwatch.Frequency : null;
+                    var finished = segment with
+                    {
+                        CompletedGames = completed, FinishedUtc = DateTimeOffset.UtcNow, ElapsedSeconds = timer.Elapsed.TotalSeconds,
+                        Outcome = playError != null ? "Failed" : completed < roundsCount ? "Stopped" : "Completed",
+                        AgentSeconds = agentSeconds, Error = playError?.GetType().Name
+                    };
+                    var rewards = new Dictionary<string, float[]>();
+                    if (playError == null)
+                        foreach (var player in game.Players)
+                            try
+                            {
+                                if (player.Agent.HasReward())
+                                    rewards.Add(RunDataReport.PlayerCode(player.Id), player.Agent.GetRewards().ToArray());
+                            }
+                            catch (Exception ex) { WriteLnToTerminal($"Could not read P{player.Id + 1} rewards: {ex.Message}"); }
 
-                App.Current.Dispatcher.Invoke(() =>
+                    WriteLnToTerminal($"{finished.Outcome} {completed:N0} of {roundsCount:N0} games in {finished.ElapsedSeconds:F2} seconds.");
+                    batch.Commit(finished, rewards, batchLog.End());
+                    committedId = batch.RunId;
+                    dashboard = statisticsStore.Dashboard(committedId.Value);
+                }
+                catch (Exception ex)
                 {
-                    Exception? resultsError = null;
+                    playError = ex;
+                    WriteLnToTerminal(ex.ToString());
+                    batchLog.End();
+                }
+
+                Dispatcher.Invoke(() =>
+                {
+                    if (committedId is long run)
+                    {
+                        latestRunId = activeRunId = run;
+                        activeGames = previousGames + completed;
+                        activeSegments = segment.Segment;
+                    }
                     try
                     {
-                        if (runError == null)
-                        {
-                            LogRunSummary(elapsed.Elapsed, agentSeconds);
-                            StatisticInfo(lastResults, avgLen);
-                        }
+                        if (dashboard != null)
+                            StatisticInfo(dashboard, avgLen);
                     }
-                    catch (Exception e)
-                    {
-                        resultsError = e;
-                        WriteLnToTerminal(e.ToString());
-                    }
-
-                    WriteLnToTerminal("=-=-=-=-=-=-=-=-=-=-=-=-=");
-                    runSegments.Add(segment with
-                    {
-                        FinishedUtc = finishedUtc, CompletedGames = completedGames, ElapsedSeconds = elapsed.Elapsed.TotalSeconds,
-                        AgentSeconds = agentSeconds, Outcome = runError != null ? "Failed" : completedGames < roundsCount ? "Stopped" : "Completed",
-                        Error = (runError ?? resultsError)?.GetType().Name
-                    });
-                    bool refreshedRewards = !ReferenceEquals(lastStatisticsRun, previousStatistics);
-                    var previousRecord = runSegments.Count > 1 ? lastRunRecord : null;
-                    lastRunRecord = new RunRecord(lastResults.ToArray(), runSegments.ToArray(),
-                        refreshedRewards ? lastStatisticsRun!.Players : previousRecord?.Rewards ?? [],
-                        refreshedRewards ? lastStatisticsRun!.Games.Length : previousRecord?.RewardsCapturedThroughGame,
-                        batchLog.End());
+                    catch (Exception ex) { WriteLnToTerminal(ex.Message); }
                     DoneActions();
-                    if (runError != null || resultsError != null)
+                    StatisticsTemplatesButton.IsEnabled = true;
+                    if (playError != null)
                     {
-                        RunStatus.Text = runError != null ? "Run failed" : "Results unavailable";
+                        RunStatus.Text = "Run failed";
                         ResultsTabs.SelectedIndex = 2;
                     }
+                    else if (completed < roundsCount)
+                        RunStatus.Text = "Run stopped";
                 });
-            });
-
-            simThread.IsBackground = true;
+            }) { IsBackground = true };
             simThread.Start();
         }
+
 
         private RunSegment CaptureRunSegment(GameEngine game, int firstGame, int roundsCount, int avgLen)
         {
@@ -566,7 +602,7 @@ namespace BangSimulatorGui
                     config.Type == AgentType.Python ? config.PythonId : null,
                     !string.IsNullOrWhiteSpace(config.LoadPath), !string.IsNullOrWhiteSpace(config.SavePath));
             }).ToArray();
-            return new RunSegment(runSegments.Count + 1, firstGame, roundsCount, 0, settings.RndSeed, avgLen, settings.MemSize,
+            return new RunSegment(activeSegments + 1, firstGame, roundsCount, 0, settings.RndSeed, avgLen, settings.MemSize,
                 settings.MemLimit, settings.RunVerification, settings.AutomaticBarrel, profileIngMog, players)
             {
                 StartedUtc = DateTimeOffset.UtcNow
@@ -576,54 +612,21 @@ namespace BangSimulatorGui
         private static long ProfiledTicks(GameEngine game) =>
             game.Players.Select(player => player.Agent).OfType<AgentProfiller>().Sum(profiler => profiler.GetProfiledTicks());
 
-        private void LogRunSummary(TimeSpan elapsed, double? agentSeconds)
+        private void StatisticInfo(StatisticsStore.DashboardData data, int AVGlen)
         {
-            if (lastResults.Count > 0)
-            {
-                var wins = StatisticsEngine.WinsEval(lastResults);
-                WriteLnToTerminal($"Sheriff wins: {wins.SherifWins:F2}%");
-                WriteLnToTerminal($"Bandits wins: {wins.BanditWins:F2}%");
-                WriteLnToTerminal($"Renegade wins: {wins.RenegadeWins:F2}%");
-                var verification = StatisticsEngine.VerificationStats(lastResults);
-                if (verification.AverageHandSize is double handSize)
-                    WriteLnToTerminal($"Average hand size: {handSize:F2} ({verification.HandSamples:N0} living-player samples at turn start)");
-                WriteLnToTerminal($"Deputy BANG! plays targeting the sheriff: {verification.DeputyBangsAtSheriff} ({verification.GamesWithDeputy} games with a deputy)");
-                if (lastResults.Any(game => game.Verification.Enabled))
-                {
-                    var audited = StatisticsEngine.VerificationStats(lastResults.Where(game => game.Verification.Enabled));
-                    WriteLnToTerminal($"Games ended on the sheriff's death turn: {audited.EndedOnSheriffDeath}/{audited.SheriffDeaths} audited sheriff deaths");
-                }
-            }
-            WriteLnToTerminal($"Time elapsed {elapsed.ToString(@"hh\:mm\:ss")}");
-            if (agentSeconds is double seconds)
-            {
-                WriteLnToTerminal($"Time in agent decisions: {seconds:F3} seconds");
-                if (elapsed.TotalSeconds > 0)
-                    WriteLnToTerminal($"Agent % of the time {seconds / elapsed.TotalSeconds * 100:F3}");
-            }
-        }
-
-        private void StatisticInfo(List<GameResoult> resoults, int AVGlen)
-        {
-            if (resoults.Count == 0) return;
-            var playerSettings = GetPlayerSettings().Where(p => p.Role != AgentRole.NONE).ToArray();
-            var teams = new HashSet<PlayerRole>();
-            var roster = lastGame!.Players.Select((player, index) =>
-            {
-                float[] rewards = [];
-                try
-                {
-                    if (player.Agent.HasReward()) rewards = player.Agent.GetRewards().ToArray();
-                }
-                catch (Exception ex) { WriteLnToTerminal($"Could not read P{player.Id + 1} rewards: {ex.Message}"); }
-                return new StatPlayer(player.Id, player.Role, playerSettings[index].Type.ToString(),
-                    teams.Add(StatisticsTemplateData.Team(player.Role)), rewards);
-            }).ToArray();
-            lastStatisticsRun = new StatisticsRun(resoults.ToArray(), roster);
+            var resoults = data.Games;
+            var roster = data.Players;
 
             StatisticsPanel.Children.Clear();
             VerificationPanel.Children.Clear();
             savableGraphs.Clear();
+            if (resoults.Count == 0)
+            {
+                ResultsPlaceholder.Visibility = ChecksPlaceholder.Visibility = Visibility.Visible;
+                GamesPlayed.Text = "0";
+                SheriffWins.Text = OutlawWins.Text = RenegadeWins.Text = "—";
+                return;
+            }
             ResultsPlaceholder.Visibility = Visibility.Collapsed;
             ChecksPlaceholder.Visibility = Visibility.Collapsed;
             var wins = StatisticsEngine.WinsEval(resoults);
@@ -640,9 +643,9 @@ namespace BangSimulatorGui
                 Orientation = System.Windows.Controls.Orientation.Horizontal
             };
 
-            var playerLabels = agentSettings.Select(s => s.GetLabel()).Where(s => s is not null).ToArray();
+            var playerLabels = data.Segments[0].Players.Select(player => $"{player.Role}/{player.Agent}").ToArray();
 
-            var last = resoults[resoults.Count - 1];
+            var last = data.Last!;
 
             int maxBangCount = 0;
 
@@ -966,8 +969,42 @@ namespace BangSimulatorGui
 
         private void BrowseRunData_Click(object sender, RoutedEventArgs e)
         {
-            if (lastRunRecord != null)
-                new RunDataWindow(lastRunRecord) { Owner = this }.ShowDialog();
+            if (latestRunId is not long id) return;
+            try { new RunDataWindow(statisticsStore.Snapshot(id)) { Owner = this }.ShowDialog(); }
+            catch (Exception ex) { RunStatus.Text = "Statistics unavailable"; WriteLnToTerminal(ex.Message); }
+        }
+
+        private void ShowStoredDashboard(long id)
+        {
+            var data = statisticsStore.Dashboard(id);
+            StatisticInfo(data, data.Segments[^1].MovingAverageWindow);
+        }
+
+        private void RefreshStoredButtons()
+        {
+            ExportResultsButton.IsEnabled = ClearRunDataButton.IsEnabled = latestRunId != null;
+            SaveChartsButton.IsEnabled = savableGraphs.Count > 0;
+        }
+
+        private void ClearRunData_Click(object sender, RoutedEventArgs e)
+        {
+            if (MessageBox.Show(this, "Delete all saved runs, statistics and captured run logs?",
+                "Clear run data", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            try
+            {
+                statisticsStore.ClearRuns();
+                latestRunId = null;
+                terminalMutex.WaitOne();
+                try
+                {
+                    terminal.Clear();
+                    TerminalBlock.Text = "";
+                }
+                finally { terminalMutex.ReleaseMutex(); }
+                Reset();
+                RefreshStoredButtons();
+            }
+            catch (Exception ex) { RunStatus.Text = "Could not clear run data"; WriteLnToTerminal(ex.Message); }
         }
 
         private void Export_Click(object sender, RoutedEventArgs e)

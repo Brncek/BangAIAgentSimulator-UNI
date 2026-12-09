@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO;
+using System.Text;
 using BangSimulatorLib.Game;
 
 namespace BangSimulatorGui;
@@ -9,7 +10,7 @@ internal sealed record StatPlayer(int Id, PlayerRole Role, string Agent, bool Re
     public string Name => $"P{Id + 1}";
 }
 
-internal sealed record StatisticsRun(GameResoult[] Games, StatPlayer[] Players);
+internal sealed record StatisticsRun(IReadOnlyList<GameResoult> Games, StatPlayer[] Players);
 
 internal readonly record struct StatRecord(int GameNumber, GameResoult? Game, int BlockSize)
 {
@@ -24,6 +25,7 @@ internal readonly record struct StatRecord(int GameNumber, GameResoult? Game, in
     public RuleCheck Check { get; init; }
     public RuleMeasurement? Rule { get; init; }
     public DeckMemory? Memory { get; init; }
+    public StatSource Source { get; init; }
 }
 
 internal sealed record StatField(string Key, string Name, bool Numeric, Func<StatRecord, object?> Read,
@@ -43,6 +45,12 @@ internal readonly record struct StatKey(string Text, double? Number = null)
 
 internal sealed record StatResultRow(StatKey Group, StatKey Series, double Value, long Samples,
     int Games, double Weight, string Evidence);
+
+internal sealed record StatRowsPage(long Index, long TotalRows, StatField[] Columns, object?[][] Rows)
+{
+    public const int PageSize = 250;
+    public long PageCount => Math.Max(1, (TotalRows + PageSize - 1) / PageSize);
+}
 
 internal static class StatisticsTemplateData
 {
@@ -128,6 +136,37 @@ internal static class StatisticsTemplateData
     };
 
     public static IReadOnlyList<StatField> Fields(StatSource source) => Catalog[source];
+    private static readonly StatField SourceField = Text("source", "Source", record => SourceName(record.Source));
+
+    public static string SourceName(StatSource source) => source switch
+    {
+        StatSource.Games => "Games", StatSource.Players => "Players by game", StatSource.Life => "Life points by turn",
+        StatSource.Bangs => "BANG! plays between players", StatSource.Rules => "Rule and PPO checks",
+        StatSource.CardMemory => "Card memory", StatSource.Rewards => "Agent rewards", _ => source.ToString()
+    };
+
+    private static IEnumerable<StatSource> SelectedSources(StatTemplate template) =>
+        new[] { template.Source }.Concat(template.AdditionalSources).Distinct();
+
+    public static IReadOnlyList<StatField> QueryFields(StatTemplate template) => template.Mode == StatMode.Summary
+        ? Fields(template.Source)
+        : new[] { SourceField }.Concat(SelectedSources(template).SelectMany(Fields)).DistinctBy(field => field.Key).ToArray();
+
+    public static string[] DefaultColumns(StatTemplate template)
+    {
+        string[] columns = SelectedSources(template).SelectMany(source => source switch
+        {
+            StatSource.Games => new[] { "game", "winner", "turns", "sheriffDeath", "handAverage", "handSamples", "verified" },
+            StatSource.Players => new[] { "game", "player", "role", "agent", "seat", "finalLife", "won", "bangsFired", "bangsReceived" },
+            StatSource.Life => new[] { "game", "turnIndex", "player", "role", "life", "lifePercent" },
+            StatSource.Bangs => new[] { "game", "player", "target", "bangs" },
+            StatSource.Rules => new[] { "game", "check", "checks", "violations", "failureTurn", "failure" },
+            StatSource.CardMemory => new[] { "game", "memoryIndex", "card", "player", "target", "suit", "rank" },
+            _ => new[] { "player", "role", "agent", "rewardIndex", "reward" }
+        }).Distinct().ToArray();
+        return template.AdditionalSources.Length == 0 ? columns : ["source", .. columns];
+    }
+
     public static PlayerRole Team(PlayerRole role) => role == PlayerRole.Deputy ? PlayerRole.Sheriff : role;
 
     public static string RoleLabel(PlayerRole role) => role == PlayerRole.Bandit ? "Outlaw" : role.ToString();
@@ -142,31 +181,46 @@ internal static class StatisticsTemplateData
     public static void Validate(StatTemplate? template)
     {
         if (template == null || string.IsNullOrWhiteSpace(template.Name) || template.Filters == null ||
-            !Catalog.TryGetValue(template.Source, out var fields) || !Enum.IsDefined(template.Operation) ||
+            !Catalog.ContainsKey(template.Source) || template.AdditionalSources == null ||
+            template.AdditionalSources.Any(source => !Catalog.ContainsKey(source)) ||
+            !Enum.IsDefined(template.Mode) || !Enum.IsDefined(template.Operation) ||
             !Enum.IsDefined(template.View) || template.GamesPerBlock < 1)
             throw new InvalidDataException("A template needs a name, a valid data source, and a positive block size.");
+        if (template.FirstGame is < 1 || template.LastGame is < 1 || template.FirstGame > template.LastGame)
+            throw new InvalidDataException("Enter a positive game range with the first game before or equal to the last.");
 
-        var metric = fields.FirstOrDefault(f => f.Key == template.Metric && f.Numeric);
-        if (template.Operation != StatOperation.Count && metric == null)
-            throw new InvalidDataException($"Template '{template.Name}' needs a numeric metric from the selected source.");
-        if (template.Operation == StatOperation.WeightedAverage && metric?.Weight == null)
-            throw new InvalidDataException($"The metric in template '{template.Name}' has no sample weights.");
-        if (!ValidGroup(template.GroupBy) || !ValidGroup(template.SeriesBy) ||
-            template.GroupBy != "" && template.GroupBy == template.SeriesBy ||
-            template.View == StatView.Heatmap && (template.GroupBy == "" || template.SeriesBy == ""))
-            throw new InvalidDataException($"Check the grouping for template '{template.Name}'. A heatmap needs two distinct axes.");
+        var fields = QueryFields(template);
+        if (template.Mode == StatMode.Summary)
+        {
+            var metric = fields.FirstOrDefault(f => f.Key == template.Metric && f.Numeric);
+            if (template.Operation != StatOperation.Count && metric == null)
+                throw new InvalidDataException($"Choose a numeric field for '{template.Name}'.");
+            if (template.Operation == StatOperation.WeightedAverage && metric?.Weight == null)
+                throw new InvalidDataException($"The metric in '{template.Name}' has no sample weights.");
+            if (!ValidGroup(template.GroupBy) || !ValidGroup(template.SeriesBy) ||
+                template.GroupBy != "" && template.GroupBy == template.SeriesBy ||
+                template.View == StatView.Heatmap && (template.GroupBy == "" || template.SeriesBy == ""))
+                throw new InvalidDataException($"Check the grouping for '{template.Name}'. A heatmap needs two distinct axes.");
+        }
+        else if (template.Columns is { } columns &&
+                 (columns.Length == 0 || columns.Distinct().Count() != columns.Length ||
+                  columns.Any(column => !fields.Any(field => field.Key == column))))
+            throw new InvalidDataException("Choose at least one available, distinct output column.");
 
         foreach (var filter in template.Filters)
-        {
-            var field = filter == null ? null : fields.FirstOrDefault(f => f.Key == filter.Field);
-            if (field == null || filter!.Value == null || !Enum.IsDefined(filter.Comparison) ||
-                filter.Comparison is StatComparison.AtLeast or StatComparison.AtMost && (!field.Numeric || !TryNumber(filter.Value, out _)) ||
-                field.Numeric && filter.Comparison is StatComparison.Equal or StatComparison.NotEqual && !TryNumber(filter.Value, out _) ||
-                filter.Comparison is not (StatComparison.Present or StatComparison.Missing) && string.IsNullOrWhiteSpace(filter.Value))
-                throw new InvalidDataException($"Template '{template.Name}' contains an invalid filter.");
-        }
+            ValidateFilter(fields, filter);
 
         bool ValidGroup(string key) => key == "" || fields.Any(f => f.Key == key);
+    }
+
+    public static void ValidateFilter(IReadOnlyList<StatField> fields, StatFilter? filter)
+    {
+        var field = filter == null ? null : fields.FirstOrDefault(f => f.Key == filter.Field);
+        if (field == null || filter!.Value == null || !Enum.IsDefined(filter.Comparison) ||
+            filter.Comparison is StatComparison.AtLeast or StatComparison.AtMost && (!field.Numeric || !TryNumber(filter.Value, out _)) ||
+            field.Numeric && filter.Comparison is StatComparison.Equal or StatComparison.NotEqual && !TryNumber(filter.Value, out _) ||
+            filter.Comparison is not (StatComparison.Present or StatComparison.Missing) && string.IsNullOrWhiteSpace(filter.Value))
+            throw new InvalidDataException("Choose a field and enter a value that matches the filter condition.");
     }
 
     public static StatResultRow[] Evaluate(StatisticsRun run, StatTemplate template, CancellationToken cancellationToken)
@@ -178,7 +232,7 @@ internal static class StatisticsTemplateData
         var series = fields.GetValueOrDefault(template.SeriesBy);
         var predicates = template.Filters.Select(f => Filter(fields[f.Field], f)).ToArray();
         var buckets = new Dictionary<(StatKey Group, StatKey Series), Aggregate>();
-        foreach (var record in Records(run, template.Source, template.GamesPerBlock))
+        foreach (var record in Records(run, template, template.Source))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!Matches(record, predicates)) continue;
@@ -194,6 +248,90 @@ internal static class StatisticsTemplateData
         return buckets.Select(kv => kv.Value.Result(kv.Key.Group, kv.Key.Series))
             .OrderBy(row => row.Group.Number).ThenBy(row => row.Group.Text)
             .ThenBy(row => row.Series.Number).ThenBy(row => row.Series.Text).ToArray();
+    }
+
+    private static StatField[] RowColumns(StatTemplate template)
+    {
+        var fields = QueryFields(template).ToDictionary(field => field.Key);
+        return (template.Columns ?? DefaultColumns(template)).Select(key => fields[key]).ToArray();
+    }
+
+    private static IEnumerable<object?[]> RowValues(StatisticsRun run, StatTemplate template, StatField[] columns,
+        long start, long? limit, CancellationToken token)
+    {
+        var fieldTypes = QueryFields(template).ToDictionary(field => field.Key);
+        long matched = 0;
+        foreach (var source in SelectedSources(template))
+        {
+            var available = Catalog[source].Append(SourceField).Select(field => field.Key).ToHashSet();
+            var readers = columns.Select(column => available.Contains(column.Key) ? column.Read : null).ToArray();
+            var predicates = template.Filters.Select(filter =>
+            {
+                var field = fieldTypes[filter.Field];
+                return Filter(available.Contains(field.Key) ? field : field with { Read = _ => null }, filter);
+            }).ToArray();
+            foreach (var record in Records(run, template, source))
+            {
+                token.ThrowIfCancellationRequested();
+                if (!Matches(record, predicates)) continue;
+                if (matched++ < start) continue;
+                if (limit is long count && matched > start + count) yield break;
+                if (readers.Length == 0)
+                {
+                    yield return [];
+                    continue;
+                }
+                yield return readers.Select(reader => reader?.Invoke(record) switch
+                {
+                    PlayerRole role => RoleLabel(role),
+                    StatKey key => key.Text,
+                    var value => value
+                }).ToArray();
+            }
+        }
+    }
+
+    public static StatRowsPage ReadRowsPage(StatisticsRun run, StatTemplate template, long page, long? knownTotal,
+        CancellationToken token)
+    {
+        Validate(template);
+        var columns = RowColumns(template);
+        long start = page * StatRowsPage.PageSize;
+        var rows = new List<object?[]>(StatRowsPage.PageSize);
+        long total = knownTotal ?? 0;
+        if (knownTotal == null)
+        {
+            // Count the entire query while projecting values for this page only.
+            foreach (var row in RowValues(run, template, [], 0, null, token))
+                total++;
+        }
+        rows.AddRange(RowValues(run, template, columns, start, StatRowsPage.PageSize, token));
+        return new(page, total, columns, rows.ToArray());
+    }
+
+    public static void WriteRowsCsv(StatisticsRun run, StatTemplate template, string path, CancellationToken token)
+    {
+        Validate(template);
+        var columns = RowColumns(template);
+        string temporary = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, $".bang-rows-{Guid.NewGuid():N}.tmp");
+        try
+        {
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true)))
+            {
+                writer.WriteLine(string.Join(",", columns.Select(column => Quote(column.Name))));
+                foreach (var row in RowValues(run, template, columns, 0, null, token))
+                    writer.WriteLine(string.Join(",", row.Select(value => Quote(Convert.ToString(value, CultureInfo.InvariantCulture) ?? ""))));
+            }
+            token.ThrowIfCancellationRequested();
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporary)) File.Delete(temporary);
+        }
+
+        static string Quote(string value) => "\"" + value.Replace("\"", "\"\"") + "\"";
     }
 
     private static bool Matches(StatRecord record, Func<StatRecord, bool>[] predicates)
@@ -242,20 +380,23 @@ internal static class StatisticsTemplateData
         (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out result) ||
          double.TryParse(value, NumberStyles.Float, CultureInfo.GetCultureInfo("sk-SK"), out result)) && double.IsFinite(result);
 
-    private static IEnumerable<StatRecord> Records(StatisticsRun run, StatSource source, int blockSize)
+    private static IEnumerable<StatRecord> Records(StatisticsRun run, StatTemplate template, StatSource source)
     {
+        int blockSize = template.GamesPerBlock;
         if (source == StatSource.Rewards)
         {
+            if (template.FirstGame != null || template.LastGame != null) yield break;
             foreach (var player in run.Players)
                 for (int i = 0; i < player.Rewards.Length; i++)
-                    yield return new StatRecord(0, null, blockSize) { Player = player, Index = i + 1, Amount = player.Rewards[i] };
+                    yield return new StatRecord(0, null, blockSize) { Source = source, Player = player, Index = i + 1, Amount = player.Rewards[i] };
             yield break;
         }
 
-        for (int i = 0; i < run.Games.Length; i++)
+        int end = Math.Min(template.LastGame ?? run.Games.Count, run.Games.Count);
+        for (int i = (template.FirstGame ?? 1) - 1; i < end; i++)
         {
             var game = run.Games[i];
-            var record = new StatRecord(i + 1, game, blockSize);
+            var record = new StatRecord(i + 1, game, blockSize) { Source = source };
             if (source == StatSource.Games)
             {
                 yield return record;

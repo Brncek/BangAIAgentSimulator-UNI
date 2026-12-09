@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
@@ -12,7 +13,9 @@ public enum HelpTopicId
     GettingStarted, BatchSetup, PlayersAndAgents, AdvancedSettings, ResultsOverview, RuleChecks, RunLog, DashboardExport,
     RunDataBrowser, RunDataExport,
     InspectorControls, InspectorPlayers, InspectorCards, InspectorDecisions, InspectorHistory, InspectorNewGame,
-    StatisticsCollection, StatisticsEditor, StatisticsSources, StatisticsFilters, StatisticsResults, StatisticsFiles
+    StatisticsCollection, StatisticsEditor, StatisticsSources, StatisticsFilters, StatisticsResults, StatisticsFiles,
+    SqlStatistics, SqlChartBindings, StatisticsGuide, VisualStatisticsExamples,
+    SqlDataTables, SqlStatisticsExamples, SqlSeparateQueries, SqlStatisticsResults, SqlStatisticsFiles
 }
 
 public partial class HelpWindow : Window
@@ -74,19 +77,32 @@ public partial class HelpWindow : Window
 
     private void Topics_Changed(object sender, SelectionChangedEventArgs e) => ArticleScroll?.ScrollToTop();
 
-    private sealed record HelpSection(string Heading, string Body);
+    private void CopySql_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: HelpSection { Sql: string sql } } button) return;
+        try
+        {
+            Clipboard.SetText(sql);
+            button.Content = "Copied";
+        }
+        catch (ExternalException)
+        {
+            button.Content = "Try copying again";
+        }
+    }
+
+    private sealed record HelpSection(string Heading, string Body, string? Sql = null);
     private sealed record HelpTopic(HelpTopicId Id, string Area, string Title, params HelpSection[] Sections);
 
     private const string Dashboard = "Dashboard";
     private const string Inspector = "Game Inspector";
-    private const string Statistics = "Statistics templates";
 
     private static readonly HelpTopic[] Topics =
     [
         new(HelpTopicId.GettingStarted, Dashboard, "Getting started",
             new("Run your first batch", "Use the preselected player setup, set Games per run to 100 and click Start batch. When it finishes, open Overview for win rates and Rule checks to see which rules were exercised."),
             new("Watch one game", "Click Open game inspector to see the opening deal. Step through decisions to see which cards are offered and how agents respond."),
-            new("Build a report", "Open Statistics templates after a batch and click Calculate all to run the examples. Select a template to open its table or chart.")),
+            new("Build a report", "Open Statistics templates after a batch. Choose an SQL template and click Run query, or open Visual templates to build a report with menus. See Start with statistics for a walkthrough.")),
         new(HelpTopicId.BatchSetup, Dashboard, "Batch controls and settings",
             new("Set the run size", "Games per run controls how many games Start batch runs or Continue adds. The progress bar shows completed games and the current target."),
             new("Choose a seed and an average window", "Enter a seed such as 42 to repeat the simulator's random sequence with the same setup. Use −1 for a fresh seed. A moving average window of 100 smooths the charts across up to 100 games or recorded rewards."),
@@ -116,7 +132,7 @@ public partial class HelpWindow : Window
         new(HelpTopicId.DashboardExport, Dashboard, "Setup, results and chart files",
             new("Reuse a run configuration", "Export setup saves the game settings and player roster to a JSON file. Import setup loads those settings into an editable dashboard setup."),
             new("Browse the recorded data", "After a run, click Browse run data in Results to inspect and export the available game data. Use Save charts to export the graphs, or Save on an individual graph."),
-            new("Reuse a report definition", "Open Statistics templates and use Save all to JSON to export a collection of saved template definitions. Open that collection in the Statistics templates window.")),
+            new("Reuse a report definition", "Use Save all to JSON in the SQL or visual editor to export that editor's saved templates. Load the collection in the same editor to run it against a saved run.")),
         new(HelpTopicId.RunDataBrowser, Dashboard, "Browse the recorded data",
             new("Read across the batch", "Summary shows outcomes, game lengths and player comparisons. Run setup keeps the settings for each start or continue segment. Rule checks shows cases and violations across the batch."),
             new("Inspect a game", "In Games, choose a row or enter a game number. Open the detail tabs to see its seats, life snapshots, BANG! counts, retained card memory and checks. The card memory tab shows the most recent entry first."),
@@ -148,30 +164,6 @@ public partial class HelpWindow : Window
             new("Read the final board", "At the end, the right panel names the winning team and its players. Winners are also highlighted in the roster. Select any player to inspect their final cards."),
             new("Replay with the same agents", "Click New game to keep the roles and agents, shuffle seats and pause at a fresh opening deal."),
             new("Return to the batch", "When opened after a batch, the inspector borrows its agents in evaluation mode. Closing the inspector restores the configured batch modes. Inspection games are separate from the batch statistics.")),
-        new(HelpTopicId.StatisticsCollection, Statistics, "Create and organize templates",
-            new("Start from an example", "Select a built-in template and click Render template after a batch. Use Duplicate to create a copy you can customize. Use New to start with a game-length template."),
-            new("Test a change", "Edit the copy and click Render template to preview the draft. Save changes applies the draft to the collection. Revert changes restores the saved version, including filters."),
-            new("Switch between templates", "Drafts stay available while the window is open. Calculate all uses the saved templates. Select one from the collection to see its results after calculation.")),
-        new(HelpTopicId.StatisticsEditor, Statistics, "Metrics, grouping and calculations",
-            new("Choose what to measure", "Pick a data source, then choose a metric and calculation. For example, choose Games, Turn count and Mean to measure average game length. Row count counts the records that pass the filters."),
-            new("Choose how to split the result", "Group by defines table groups or the horizontal chart axis. Split by creates separate chart series or heatmap rows. Use Game block with Games per block to compare periods such as 100 games at a time."),
-            new("Choose the right average", "Mean gives each matching row an equal weight. Weighted mean uses the sample count when the metric provides it. For Average cards in hand, weighted mean gives each sampled hand equal weight.")),
-        new(HelpTopicId.StatisticsSources, Statistics, "Choose a data source",
-            new("Games and players", "Games has one row per completed game and includes its result, turn count and hand samples. Players by game has one row per player per game, with their role, agent, seat, final life points and win status."),
-            new("Life, attacks and rule checks", "Life points by turn includes the opening state and a sample after each turn. BANG! plays between players has one row per attacker and target pair per game, including zero counts. Rule and PPO checks includes rows for checks with recorded cases."),
-            new("Card memory and rewards", "Card memory shows the entries retained at the end of each game, based on the configured memory size. Agent rewards uses each agent's recorded reward sequence and labels it by reward index.")),
-        new(HelpTopicId.StatisticsFilters, Statistics, "Filter records",
-            new("Add a condition", "Choose a field, condition and value, then click Add filter. Every added filter must match. Select a filter in the list and click Remove filter to undo that condition in the draft."),
-            new("Example range", "To include games 101 through 200, add Game number At least 101 and Game number At most 200."),
-            new("Example role and missing data", "For attacks by Deputies against the Sheriff, use BANG! plays between players and add Player role Equals Deputy plus Target role Equals Sheriff. Use Has a value or Is missing for fields that can be absent, such as Sheriff death turn.")),
-        new(HelpTopicId.StatisticsResults, Statistics, "Tables, charts and heatmaps",
-            new("Choose and render a view", "Choose Table, Line chart, Bar chart or Heatmap and click Render template. The Table tab is also available for charts. Calculate all precomputes the saved collection."),
-            new("Read the table", "Rows counts the matching records used in the calculation. Games counts the distinct games behind those records where game numbers are available. Sample weight shows the total weight for a weighted mean."),
-            new("Example heatmap", "Choose BANG! plays between players and Sum. Group by Target player, split by Player and choose Heatmap. Read each cell as the number of BANG! cards played by the row's player against the column's target."),
-            new("When the chart is too dense", "Use the Table tab to see the full result, then narrow the chart with a filter or larger game blocks.")),
-        new(HelpTopicId.StatisticsFiles, Statistics, "Save and load template JSON",
-            new("Save the collection", "Click Save changes on each draft you want to keep. Save all to JSON writes the saved definitions for the whole collection to one file."),
-            new("Load and render", "Click Load JSON and choose a saved collection. Loading replaces the current collection. If a batch has already finished in this simulator session, click Calculate all or Render template to use those results."),
-            new("Reuse the same report later", "Keep the JSON file as a reusable report definition. In a new simulator session, run a batch and then apply the collection to its results. For a copy of the game data itself, use Browse run data on the dashboard."))
+        .. StatisticsTopics()
     ];
 }

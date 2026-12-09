@@ -35,6 +35,15 @@ public sealed class RuleVerification(bool enabled = true)
     public Dictionary<RuleCheck, RuleMeasurement> Checks { get; } = [];
     public long PpoEvaluationWrites { get; private set; }
 
+    public static RuleVerification Restore(bool enabled, long ppoEvaluationWrites,
+        IEnumerable<(RuleCheck Check, long Cases, long Violations, int? Turn, string? FirstViolation)> checks)
+    {
+        var result = new RuleVerification(enabled) { PpoEvaluationWrites = ppoEvaluationWrites };
+        foreach (var check in checks)
+            result.Record(check.Check, check.Cases, check.Violations, check.FirstViolation, check.Turn);
+        return result;
+    }
+
     internal void Record(RuleCheck check, int turn, string? failure = null) =>
         Record(check, 1, failure == null ? 0 : 1, failure, turn);
 

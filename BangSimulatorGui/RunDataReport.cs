@@ -72,7 +72,12 @@ internal sealed class BatchLog
 }
 
 internal sealed record RunRecord(GameResoult[] Games, RunSegment[] Segments, StatPlayer[] Rewards,
-    int? RewardsCapturedThroughGame, RunLogSnapshot Log);
+    int? RewardsCapturedThroughGame, RunLogSnapshot Log)
+{
+    public Func<int, GameResoult>? Detail { get; init; }
+    public int[]? LifeSnapshotCounts { get; init; }
+    public int[]? MemoryEntryCounts { get; init; }
+}
 
 internal sealed record Coverage(long Cases, long Violations, int? FirstGame, int? FirstTurn, string? FirstViolation)
 {
@@ -110,6 +115,8 @@ internal sealed class RunDataReport
     private const int LlmLogMessageLength = 1000;
     private readonly RunRecord record;
     private readonly RunAgent[] roster;
+    private readonly object detailGate = new();
+    private (int Number, GameResoult Game)? detail;
 
     public RunDataReport(RunRecord record)
     {
@@ -118,9 +125,10 @@ internal sealed class RunDataReport
         Games = record.Segments.SelectMany(segment => Enumerable.Range(segment.FirstGameNumber, segment.CompletedGames)
             .Select(number => BuildGameRow(number, segment.Segment, record.Games[number - 1]))).ToArray();
         Checks = Enum.GetValues<RuleCheck>().Select(check => new CheckCoverage(check.ToString(), TotalCoverage(check))).ToArray();
-        Totals = BuildTotals(record.Games);
+        Totals = BuildTotals(record.Games, 0);
         SegmentSummaries = record.Segments.Select(segment => new SegmentSummary(segment.Segment,
-            BuildTotals(new ArraySegment<GameResoult>(record.Games, segment.FirstGameNumber - 1, segment.CompletedGames)))).ToArray();
+            BuildTotals(new ArraySegment<GameResoult>(record.Games, segment.FirstGameNumber - 1, segment.CompletedGames),
+                segment.FirstGameNumber - 1))).ToArray();
         Comparisons = roster.Select((player, index) => ComparePlayer(player, index)).ToArray();
         Rewards = roster.Select(player =>
         {
@@ -145,7 +153,17 @@ internal sealed class RunDataReport
     public static string PlayerCode(int id) => $"P{id + 1}";
     public static string RoleName(PlayerRole role) => role == PlayerRole.Bandit ? "Outlaw" : role.ToString();
 
-    public GameResoult RawGame(int number) => record.Games[number - 1];
+    public GameResoult RawGame(int number)
+    {
+        if (record.Detail == null) return record.Games[number - 1];
+        lock (detailGate)
+        {
+            if (detail is { } cached && cached.Number == number) return cached.Game;
+            var game = record.Detail(number);
+            detail = (number, game);
+            return game;
+        }
+    }
 
     public float[] RewardsFor(string player) =>
         record.Rewards.FirstOrDefault(agent => PlayerCode(agent.Id) == player)?.Rewards ?? [];
@@ -191,7 +209,7 @@ internal sealed class RunDataReport
         new(number, segment, RoleName(game.WinningRole), game.Turns, game.SheriffDeathTurn, HandAverage(game),
             game.Verification.Checks.Values.Sum(check => check.Violations), game.Verification.Enabled);
 
-    private static RunTotals BuildTotals(IReadOnlyList<GameResoult> games)
+    private RunTotals BuildTotals(IReadOnlyList<GameResoult> games, int offset)
     {
         var behavior = StatisticsEngine.VerificationStats(games);
         int[] turns = games.Select(game => game.Turns).Order().ToArray();
@@ -209,7 +227,8 @@ internal sealed class RunDataReport
             behavior.GamesWithDeputy, behavior.DeputyBangsAtSheriff,
             games.Count(game => game.HasDeputy && game.DeputyBangsAtSheriff > 0),
             behavior.SheriffDeaths, behavior.EndedOnSheriffDeath, games.Count(game => game.Verification.Enabled),
-            games.Sum(game => (long)game.LivesData.Count), games.Sum(game => (long)game.LastRoundmemory.Length),
+            record.LifeSnapshotCounts?.Skip(offset).Take(count).Sum(value => (long)value) ?? games.Sum(game => (long)game.LivesData.Count),
+            record.MemoryEntryCounts?.Skip(offset).Take(count).Sum(value => (long)value) ?? games.Sum(game => (long)game.LastRoundmemory.Length),
             ppoChecks, ppoChecks == 0 ? null : games.Sum(game => game.Verification.PpoEvaluationWrites));
     }
 

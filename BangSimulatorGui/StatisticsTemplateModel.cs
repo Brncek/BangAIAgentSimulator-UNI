@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 namespace BangSimulatorGui;
 
 internal enum StatSource { Games, Players, Life, Bangs, Rules, CardMemory, Rewards }
+internal enum StatMode { Summary, Rows }
 internal enum StatOperation { Count, Sum, Average, WeightedAverage, Minimum, Maximum, Median, StandardDeviation, NonZeroPercent }
 internal enum StatView { Table, Line, Bars, Heatmap }
 internal enum StatComparison { Equal, NotEqual, Contains, AtLeast, AtMost, Present, Missing }
@@ -14,7 +15,12 @@ internal sealed record StatFilter(string Field, StatComparison Comparison, strin
 internal sealed record StatTemplate
 {
     public string Name { get; init; } = "Game length";
+    public StatMode Mode { get; init; }
     public StatSource Source { get; init; } = StatSource.Games;
+    public StatSource[] AdditionalSources { get; init; } = [];
+    public int? FirstGame { get; init; }
+    public int? LastGame { get; init; }
+    public string[]? Columns { get; init; }
     public string Metric { get; init; } = "turns";
     public StatOperation Operation { get; init; } = StatOperation.Average;
     public string GroupBy { get; init; } = "";
@@ -35,12 +41,12 @@ internal static class StatisticsTemplateFile
     };
 
     public static string Write(IEnumerable<StatTemplate> templates) =>
-        JsonSerializer.Serialize(new StatDocument(1, templates.ToArray()), Options);
+        JsonSerializer.Serialize(new StatDocument(2, templates.ToArray()), Options);
 
     public static StatTemplate[] Read(string json)
     {
         var document = JsonSerializer.Deserialize<StatDocument>(json, Options);
-        if (document?.Version != 1 || document.Templates == null)
+        if (document?.Version is not (1 or 2) || document.Templates == null)
             throw new InvalidDataException("This file does not contain a supported statistics template collection.");
 
         foreach (var template in document.Templates)
@@ -91,6 +97,10 @@ internal static class StatisticsTemplateFile
         {
             Name = "Life points over time by role", Source = StatSource.Life, Metric = "lifePercent",
             GroupBy = "turnIndex", SeriesBy = "role", View = StatView.Line
+        },
+        new()
+        {
+            Name = "All player rows", Mode = StatMode.Rows, Source = StatSource.Players
         }
     ];
 }

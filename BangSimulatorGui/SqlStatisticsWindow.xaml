@@ -1,0 +1,224 @@
+<Window x:Class="BangSimulatorGui.SqlStatisticsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:BangSimulatorGui" local:HelpWindow.Topic="SqlStatistics"
+        Title="Statistics templates · Bang Simulator" Width="1450" Height="900" MinWidth="1100" MinHeight="660"
+        WindowStartupLocation="CenterOwner" FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True">
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="DashboardTheme.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+            <Style x:Key="SqlText" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+                <Setter Property="FontFamily" Value="Consolas"/>
+                <Setter Property="AcceptsReturn" Value="True"/>
+                <Setter Property="AcceptsTab" Value="True"/>
+                <Setter Property="VerticalContentAlignment" Value="Top"/>
+                <Setter Property="HorizontalScrollBarVisibility" Value="Auto"/>
+                <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+            </Style>
+        </ResourceDictionary>
+    </Window.Resources>
+    <Grid Background="{StaticResource Canvas}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Border Background="{StaticResource Header}" Padding="22,16">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Style="{StaticResource HelpButton}" Margin="0,0,8,0"/>
+                    <Button Content="Visual templates" Click="Visual_Click" Margin="0,0,8,0" local:HelpWindow.Topic="StatisticsCollection"/>
+                    <Button Content="Load JSON" Click="Load_Click" Margin="0,0,8,0" local:HelpWindow.Topic="SqlStatisticsFiles"/>
+                    <Button Content="Save all to JSON" Click="SaveFile_Click" local:HelpWindow.Topic="SqlStatisticsFiles"/>
+                </StackPanel>
+                <StackPanel>
+                    <TextBlock Text="Statistics templates" FontSize="25" FontWeight="SemiBold" Foreground="White"/>
+                    <TextBlock Text="SQL queries and charts" Foreground="#C5D6E0" Margin="0,4,0,0"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+        <Grid Grid.Row="1" Margin="16">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="265"/>
+                <ColumnDefinition Width="12"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Border Style="{StaticResource SurfacePanel}" Padding="12">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <StackPanel Margin="0,0,0,10">
+                        <TextBlock Text="Run" FontWeight="SemiBold"/>
+                        <ComboBox x:Name="RunBox" DisplayMemberPath="Label" SelectedValuePath="Id" Margin="0,4,0,3" SelectionChanged="Run_Changed"/>
+                        <TextBlock Text="@run_id refers to the selected run." Style="{StaticResource MutedText}" FontSize="11"/>
+                    </StackPanel>
+                    <TabControl Grid.Row="1">
+                        <TabItem Header="Templates">
+                            <DockPanel Margin="6">
+                                <WrapPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
+                                    <Button Content="New" Click="New_Click" Margin="0,0,5,4"/>
+                                    <Button Content="Duplicate" Click="Duplicate_Click" Margin="0,0,0,4"/>
+                                </WrapPanel>
+                                <ListBox x:Name="TemplateList" DisplayMemberPath="Name" SelectionChanged="Template_Changed"
+                                         BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
+                            </DockPanel>
+                        </TabItem>
+                        <TabItem Header="Data tables" local:HelpWindow.Topic="SqlDataTables">
+                            <Grid Margin="6" local:HelpWindow.Topic="SqlDataTables">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="*"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+                                <ListBox x:Name="TableList" DisplayMemberPath="Name" SelectionChanged="Schema_Changed"
+                                         BorderThickness="0" FontFamily="Consolas"/>
+                                <TextBlock Grid.Row="1" x:Name="TableDescription" Style="{StaticResource MutedText}" Margin="1,6"/>
+                                <DataGrid Grid.Row="2" x:Name="ColumnGrid" IsReadOnly="True" AutoGenerateColumns="False"
+                                          CanUserAddRows="False" HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+                                          AlternatingRowBackground="#F3F7FA" HorizontalGridLinesBrush="{StaticResource Stroke}">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Column" Binding="{Binding Name}" Width="146">
+                                            <DataGridTextColumn.ElementStyle>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                                    <Setter Property="ToolTip" Value="{Binding Name}"/>
+                                                </Style>
+                                            </DataGridTextColumn.ElementStyle>
+                                        </DataGridTextColumn>
+                                        <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="60"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                                <WrapPanel Grid.Row="3" Margin="0,7,0,0">
+                                    <Button Content="Preview table" Click="PreviewTable_Click" Margin="0,0,5,4"/>
+                                    <Button Content="Use in query" Click="UseTable_Click" Margin="0,0,0,4"/>
+                                </WrapPanel>
+                            </Grid>
+                        </TabItem>
+                    </TabControl>
+                </Grid>
+            </Border>
+            <Grid Grid.Column="2">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="325" MinHeight="260"/>
+                    <RowDefinition Height="10"/>
+                    <RowDefinition Height="*" MinHeight="195"/>
+                </Grid.RowDefinitions>
+                <Border Style="{StaticResource SurfacePanel}" Padding="12">
+                    <DockPanel x:Name="Editor">
+                        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <TextBlock x:Name="DraftLabel" Style="{StaticResource MutedText}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                <Button x:Name="SaveButton" Content="Save changes" Click="Save_Click" Margin="0,0,6,0"/>
+                                <Button x:Name="RevertButton" Content="Revert" Click="Revert_Click" Margin="0,0,6,0"/>
+                                <Button Content="Remove" Click="Remove_Click"/>
+                            </StackPanel>
+                            <TextBlock DockPanel.Dock="Left" Text="Template name" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <TextBox x:Name="NameBox" TextChanged="Editor_Changed" Margin="0,0,8,0" AutomationProperties.Name="Template name"/>
+                        </DockPanel>
+                        <TabControl x:Name="EditorTabs">
+                            <TabItem Header="Queries">
+                                <DockPanel Margin="8">
+                                    <TextBlock DockPanel.Dock="Bottom" Text="Use one SELECT per tab. Axis queries are optional."
+                                               Style="{StaticResource MutedText}" Margin="0,6,0,0"/>
+                                    <TabControl x:Name="QueryTabs">
+                                        <TabItem Header="Main"><TextBox x:Name="MainSql" Style="{StaticResource SqlText}" TextChanged="Editor_Changed"/></TabItem>
+                                        <TabItem Header="X query" local:HelpWindow.Topic="SqlSeparateQueries"><TextBox x:Name="XSql" Style="{StaticResource SqlText}" TextChanged="Editor_Changed" local:HelpWindow.Topic="SqlSeparateQueries"/></TabItem>
+                                        <TabItem Header="Y query" local:HelpWindow.Topic="SqlSeparateQueries"><TextBox x:Name="YSql" Style="{StaticResource SqlText}" TextChanged="Editor_Changed" local:HelpWindow.Topic="SqlSeparateQueries"/></TabItem>
+                                        <TabItem Header="Series / value query" local:HelpWindow.Topic="SqlSeparateQueries"><TextBox x:Name="SeriesSql" Style="{StaticResource SqlText}" TextChanged="Editor_Changed" local:HelpWindow.Topic="SqlSeparateQueries"/></TabItem>
+                                    </TabControl>
+                                </DockPanel>
+                            </TabItem>
+                            <TabItem Header="Chart bindings" local:HelpWindow.Topic="SqlChartBindings">
+                                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                              local:HelpWindow.Topic="SqlChartBindings">
+                                    <StackPanel Margin="9,7">
+                                        <WrapPanel Margin="0,0,0,8">
+                                            <StackPanel Width="137" Margin="0,0,8,4">
+                                                <TextBlock Text="Chart style"/>
+                                                <ComboBox x:Name="ChartTypeBox" SelectionChanged="Editor_Changed"/>
+                                            </StackPanel>
+                                            <StackPanel Width="195" Margin="0,0,8,4">
+                                                <TextBlock Text="Chart title"/>
+                                                <TextBox x:Name="ChartTitleBox" TextChanged="Editor_Changed"/>
+                                            </StackPanel>
+                                            <StackPanel Width="158" Margin="0,0,8,4">
+                                                <TextBlock Text="X axis title"/>
+                                                <TextBox x:Name="XTitleBox" TextChanged="Editor_Changed"/>
+                                            </StackPanel>
+                                            <StackPanel Width="158" Margin="0,0,8,4">
+                                                <TextBlock Text="Y axis title"/>
+                                                <TextBox x:Name="YTitleBox" TextChanged="Editor_Changed"/>
+                                            </StackPanel>
+                                        </WrapPanel>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="102"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="Auto"/>
+                                            </Grid.RowDefinitions>
+                                            <TextBlock Grid.Column="1" Text="Column" FontWeight="SemiBold"/>
+                                            <TextBlock Grid.Column="2" Text="Separate query key" FontWeight="SemiBold"/>
+                                            <TextBlock Grid.Row="1" Text="X" VerticalAlignment="Center"/>
+                                            <TextBlock Grid.Row="2" Text="Y" VerticalAlignment="Center"/>
+                                            <TextBlock Grid.Row="3" Text="Series / value" VerticalAlignment="Center"/>
+                                            <ComboBox Grid.Row="1" Grid.Column="1" x:Name="XColumnBox" IsEditable="True" Margin="0,2,8,2"/>
+                                            <ComboBox Grid.Row="2" Grid.Column="1" x:Name="YColumnBox" IsEditable="True" Margin="0,2,8,2"/>
+                                            <ComboBox Grid.Row="3" Grid.Column="1" x:Name="SeriesColumnBox" IsEditable="True" Margin="0,2,8,2"/>
+                                            <ComboBox Grid.Row="1" Grid.Column="2" x:Name="XKeyBox" IsEditable="True" Margin="0,2"/>
+                                            <ComboBox Grid.Row="2" Grid.Column="2" x:Name="YKeyBox" IsEditable="True" Margin="0,2"/>
+                                            <ComboBox Grid.Row="3" Grid.Column="2" x:Name="SeriesKeyBox" IsEditable="True" Margin="0,2"/>
+                                        </Grid>
+                                        <WrapPanel Margin="0,6,0,0">
+                                            <TextBlock Text="Main query key" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                            <ComboBox x:Name="MainKeyBox" IsEditable="True" Width="205" Margin="0,0,8,0"/>
+                                            <TextBlock Text="Match axis queries by key. Empty keys use row order." Style="{StaticResource MutedText}" VerticalAlignment="Center"/>
+                                        </WrapPanel>
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </TabItem>
+                        </TabControl>
+                    </DockPanel>
+                </Border>
+                <GridSplitter Grid.Row="1" Height="8" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                              Background="{StaticResource Stroke}" ResizeDirection="Rows" ResizeBehavior="PreviousAndNext"/>
+                <Border Grid.Row="2" Style="{StaticResource SurfacePanel}" Padding="12">
+                    <DockPanel>
+                        <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                            <Button x:Name="RunButton" Content="Run query" Click="Run_Click" Style="{StaticResource PrimaryButton}" Margin="0,0,6,0"/>
+                            <Button x:Name="CsvButton" Content="Export CSV" Click="Csv_Click" IsEnabled="False" Margin="0,0,6,0" local:HelpWindow.Topic="SqlStatisticsResults"/>
+                            <Button x:Name="PngButton" Content="Save chart" Click="Png_Click" IsEnabled="False" local:HelpWindow.Topic="SqlStatisticsResults"/>
+                        </WrapPanel>
+                        <TabControl x:Name="ResultsTabs">
+                            <TabItem x:Name="TableTab" Header="Results" local:HelpWindow.Topic="SqlStatisticsResults">
+                                <DockPanel Margin="7" local:HelpWindow.Topic="SqlStatisticsResults">
+                                    <ComboBox DockPanel.Dock="Top" x:Name="ResultSourceBox" DisplayMemberPath="Name" Width="180"
+                                              HorizontalAlignment="Left" SelectionChanged="ResultSource_Changed" Margin="0,0,0,5"/>
+                                    <DataGrid x:Name="ResultGrid" IsReadOnly="True" AutoGenerateColumns="False"
+                                              CanUserAddRows="False" EnableRowVirtualization="True" EnableColumnVirtualization="True"
+                                              HeadersVisibility="Column" AlternatingRowBackground="#F3F7FA"/>
+                                </DockPanel>
+                            </TabItem>
+                            <TabItem x:Name="ChartTab" Header="Chart" local:HelpWindow.Topic="SqlChartBindings">
+                                <ContentControl x:Name="ChartHost"/>
+                            </TabItem>
+                        </TabControl>
+                    </DockPanel>
+                </Border>
+            </Grid>
+        </Grid>
+        <Border Grid.Row="2" Padding="16,10" Background="White" BorderBrush="{StaticResource Stroke}" BorderThickness="0,1,0,0">
+            <TextBlock x:Name="StatusText" Style="{StaticResource MutedText}" TextWrapping="Wrap"/>
+        </Border>
+    </Grid>
+</Window>

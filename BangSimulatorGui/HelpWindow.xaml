@@ -72,6 +72,22 @@
                                                     <TextBlock Text="{Binding Heading}" FontWeight="SemiBold"
                                                                Foreground="{StaticResource Accent}" Margin="0,0,0,4"/>
                                                     <TextBlock Text="{Binding Body}" FontSize="14" TextWrapping="Wrap" LineHeight="22"/>
+                                                    <StackPanel Margin="0,8,0,0">
+                                                        <StackPanel.Style>
+                                                            <Style TargetType="StackPanel">
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding Sql}" Value="{x:Null}">
+                                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </StackPanel.Style>
+                                                        <Button Content="Copy SQL" Click="CopySql_Click" HorizontalAlignment="Right"
+                                                                Margin="0,0,0,4" AutomationProperties.Name="Copy SQL example"/>
+                                                        <TextBox Text="{Binding Sql, Mode=OneWay}" IsReadOnly="True"
+                                                                 FontFamily="Consolas" TextWrapping="Wrap"
+                                                                 VerticalContentAlignment="Top" AutomationProperties.Name="SQL example"/>
+                                                    </StackPanel>
                                                 </StackPanel>
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>

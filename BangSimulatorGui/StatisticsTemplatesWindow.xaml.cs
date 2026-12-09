@@ -3,6 +3,7 @@ using System.IO;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using Microsoft.Win32;
 using ScottPlot;
 using ScottPlot.TickGenerators;
@@ -14,12 +15,15 @@ namespace BangSimulatorGui;
 public partial class StatisticsTemplatesWindow : Window
 {
     private sealed record Choice<T>(T Key, string Name);
-    private sealed record Draft(StatTemplate Template, string BlockSize);
-    private sealed record DraftPreview(StatTemplate Template, StatResultRow[] Rows);
+    private sealed record Draft(StatTemplate Template, string BlockSize, bool LimitGames, string FirstGame, string LastGame);
+    private sealed record Result(StatTemplate Template, StatResultRow[]? Summary, StatRowsPage? Page)
+    {
+        public long Count => Page?.TotalRows ?? Summary?.Length ?? 0;
+    }
     private readonly List<StatTemplate> templates;
     private readonly StatisticsRun? run;
     private readonly List<StatFilter> filters = [];
-    private readonly Dictionary<int, StatResultRow[]> results = [];
+    private readonly Dictionary<int, Result> results = [];
     private readonly Dictionary<StatTemplate, Draft> drafts = new(ReferenceEqualityComparer.Instance);
     private readonly CancellationTokenSource cancellation = new();
     private int selected = -1;
@@ -27,15 +31,11 @@ public partial class StatisticsTemplatesWindow : Window
     private bool busy;
     private bool edited;
     private bool closed;
-    private DraftPreview? preview;
+    private Result? preview;
+    private string[]? chosenColumns;
 
-    private static readonly Choice<StatSource>[] Sources =
-    [
-        new(StatSource.Games, "Games"), new(StatSource.Players, "Players by game"),
-        new(StatSource.Life, "Life points by turn"), new(StatSource.Bangs, "BANG! plays between players"),
-        new(StatSource.Rules, "Rule and PPO checks"), new(StatSource.CardMemory, "Card memory"),
-        new(StatSource.Rewards, "Agent rewards")
-    ];
+    private static readonly Choice<StatSource>[] Sources = Enum.GetValues<StatSource>()
+        .Select(source => new Choice<StatSource>(source, StatisticsTemplateData.SourceName(source))).ToArray();
 
     private static readonly Choice<StatOperation>[] Operations =
     [
@@ -60,6 +60,13 @@ public partial class StatisticsTemplatesWindow : Window
         this.run = run;
         updating = true;
         InitializeComponent();
+        foreach (var choice in Sources)
+        {
+            var check = ChoiceCheck(choice.Name, choice.Key, selected: false);
+            check.Checked += Query_Changed;
+            check.Unchecked += Query_Changed;
+            AdditionalSourcesChoices.Children.Add(check);
+        }
         SetChoices(SourceBox, Sources, StatSource.Games);
         SetChoices(OperationBox, Operations, StatOperation.Average);
         SetChoices(ComparisonBox, Comparisons, StatComparison.Equal);
@@ -69,7 +76,7 @@ public partial class StatisticsTemplatesWindow : Window
             new(StatView.Bars, "Bar chart"), new(StatView.Heatmap, "Heatmap")
         }, StatView.Table);
         RunLabel.Text = run == null ? "No completed batch" :
-            $"Latest batch · {run.Games.Length:N0} games · {run.Players.Length} players";
+            $"Selected run · {run.Games.Count:N0} games · {run.Players.Length} players";
         Status.Text = run == null ? "You can edit templates now. Run a batch to render them." :
             "Select a template to render it using the latest batch.";
         ShowSelection(templates.Count == 0 ? -1 : 0);
@@ -114,12 +121,20 @@ public partial class StatisticsTemplatesWindow : Window
             var template = draft.Template;
             NameBox.Text = template.Name;
             SourceBox.SelectedValue = template.Source;
+            SummaryModeButton.IsChecked = template.Mode == StatMode.Summary;
+            RowsModeButton.IsChecked = template.Mode == StatMode.Rows;
+            foreach (var check in AdditionalSourcesChoices.Children.OfType<CheckBox>())
+                check.IsChecked = template.AdditionalSources.Contains((StatSource)check.Tag);
+            LimitGamesCheck.IsChecked = draft.LimitGames;
+            FirstGameBox.Text = draft.FirstGame;
+            LastGameBox.Text = draft.LastGame;
+            chosenColumns = template.Columns;
             OperationBox.SelectedValue = template.Operation;
             ViewBox.SelectedValue = template.View;
             BlockBox.Text = draft.BlockSize;
             filters.Clear();
             filters.AddRange(template.Filters);
-            PopulateSource(template.Source, template.Metric, template.GroupBy, template.SeriesBy);
+            PopulateSource(CaptureQuery(), template.Metric, template.GroupBy, template.SeriesBy);
         }
         updating = false;
         RefreshControls();
@@ -138,21 +153,62 @@ public partial class StatisticsTemplatesWindow : Window
         SaveTemplateButton.IsEnabled = RevertTemplateButton.IsEnabled = hasDraft && !busy;
         DraftStatus.Visibility = hasDraft ? Visibility.Visible : Visibility.Hidden;
         MetricBox.IsEnabled = OperationBox.SelectedValue is not StatOperation.Count;
+        bool raw = RowsModeButton.IsChecked == true;
+        AdditionalSourcesPanel.Visibility = RowsOutput.Visibility = Visible(raw);
+        SummaryOutput.Visibility = Visible(!raw);
+        RangePanel.Visibility = Visible(LimitGamesCheck.IsChecked == true);
         BlockPanel.Visibility = GroupBox.SelectedValue as string == "gameBlock" || SeriesBox.SelectedValue as string == "gameBlock"
             ? Visibility.Visible : Visibility.Collapsed;
+        var page = CurrentResult()?.Page;
+        ExportRowsButton.Visibility = Visible(page != null);
+        ExportRowsButton.IsEnabled = !busy && page?.TotalRows > 0;
+        PreviousRowsButton.IsEnabled = !busy && page?.Index > 0;
+        NextRowsButton.IsEnabled = !busy && page != null && page.Index + 1 < page.PageCount;
+        GoRowsButton.IsEnabled = RowPageBox.IsEnabled = !busy && page?.PageCount > 1;
+        if (hasSelection)
+        {
+            var query = CaptureQuery();
+            string scope = LimitGamesCheck.IsChecked == true ? "Game range" : "All games";
+            string operation = raw ? "UNION ALL" : (OperationBox.SelectedItem as Choice<StatOperation>)?.Name ?? "Summarize";
+            QuerySummary.Text = $"{operation} · {scope} · {filters.Count} {(filters.Count == 1 ? "filter" : "filters")}" +
+                (raw ? $" · {1 + query.AdditionalSources.Length} {(query.AdditionalSources.Length == 0 ? "source" : "sources")}" : "");
+        }
+        else QuerySummary.Text = "";
     }
 
-    private void PopulateSource(StatSource source, string metric, string group, string series)
+    private StatTemplate CaptureQuery()
     {
-        var fields = StatisticsTemplateData.Fields(source);
+        var source = (StatSource)SourceBox.SelectedValue;
+        var appended = AdditionalSourcesChoices.Children.OfType<CheckBox>()
+            .Where(check => check.IsChecked == true && (StatSource)check.Tag != source)
+            .Select(check => (StatSource)check.Tag).ToArray();
+        return new StatTemplate
+        {
+            Source = source,
+            Mode = RowsModeButton.IsChecked == true ? StatMode.Rows : StatMode.Summary,
+            AdditionalSources = selected < 0 ? appended : templates[selected].AdditionalSources
+                .Where(appended.Contains).Concat(appended).Distinct().ToArray()
+        };
+    }
+
+    private static CheckBox ChoiceCheck(string label, object key, bool selected) => new()
+    {
+        Content = label, Tag = key, IsChecked = selected, Margin = new Thickness(0, 0, 16, 5)
+    };
+
+    private void PopulateSource(StatTemplate query, string metric, string group, string series)
+    {
+        var fields = StatisticsTemplateData.Fields(query.Source);
         var choices = fields.Select(f => new Choice<string>(f.Key, f.Name)).ToArray();
         Choice<string>[] groups = [new("", "No grouping"), .. choices];
         SetChoices(MetricBox, fields.Where(f => f.Numeric).Select(f => new Choice<string>(f.Key, f.Name)), metric);
         if (metric.Length == 0 && OperationBox.SelectedValue is StatOperation.Count) MetricBox.SelectedIndex = -1;
         SetChoices(GroupBox, groups, group);
         SetChoices(SeriesBox, groups, series);
-        SetChoices(FilterFieldBox, choices, "");
-        SourceDetail.Text = source switch
+        var queryFields = StatisticsTemplateData.QueryFields(query);
+        string filterField = FilterFieldBox.SelectedValue as string ?? "";
+        SetChoices(FilterFieldBox, queryFields.Select(field => new Choice<string>(field.Key, field.Name)).ToArray(), filterField);
+        SourceDetail.Text = query.Source switch
         {
             StatSource.Games => "One row per completed game.",
             StatSource.Players => "One row per player per game. Player IDs stay the same when seats change.",
@@ -160,20 +216,37 @@ public partial class StatisticsTemplatesWindow : Window
             StatSource.Bangs => "One row per attacker and target pair per game, including zero counts.",
             StatSource.Rules => "One row per rule with cases actually checked in a game.",
             StatSource.CardMemory => "Cards retained at the end of each game, subject to the configured memory limit.",
-            StatSource.Rewards => "Each agent's rewards in the order they were recorded.",
+            StatSource.Rewards => "Rewards use each agent's own sequence. A game range includes rows with game numbers.",
             _ => ""
         };
+        foreach (var check in AdditionalSourcesChoices.Children.OfType<CheckBox>())
+            check.Visibility = Visible((StatSource)check.Tag != query.Source);
+        if (query.Mode == StatMode.Rows)
+        {
+            if (chosenColumns != null)
+            {
+                var compatible = chosenColumns.Where(key => queryFields.Any(field => field.Key == key)).ToArray();
+                if (chosenColumns.Length > 0 && compatible.Length == 0) chosenColumns = null;
+                else chosenColumns = compatible;
+            }
+            PopulateColumns(query, queryFields);
+        }
         RefreshFilters();
+        RefreshComparisons();
         UpdateFilterValues();
     }
 
-    private void Source_Changed(object sender, SelectionChangedEventArgs e)
+    private void Query_Changed(object sender, RoutedEventArgs e)
     {
         if (updating || SourceBox.SelectedValue is not StatSource source) return;
-        var fields = StatisticsTemplateData.Fields(source);
+        var query = CaptureQuery();
+        var fields = StatisticsTemplateData.QueryFields(query);
         filters.RemoveAll(filter => !fields.Any(field => field.Key == filter.Field));
         updating = true;
-        PopulateSource(source, MetricBox.SelectedValue as string ?? "", GroupBox.SelectedValue as string ?? "",
+        if (sender == SourceBox)
+            foreach (var check in AdditionalSourcesChoices.Children.OfType<CheckBox>().Where(check => (StatSource)check.Tag == source))
+                check.IsChecked = false;
+        PopulateSource(query, MetricBox.SelectedValue as string ?? "", GroupBox.SelectedValue as string ?? "",
             SeriesBox.SelectedValue as string ?? "");
         updating = false;
         DraftChanged();
@@ -194,7 +267,17 @@ public partial class StatisticsTemplatesWindow : Window
 
     private void Filter_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (!updating) UpdateFilterValues();
+        if (updating) return;
+        if (sender == FilterFieldBox) RefreshComparisons();
+        UpdateFilterValues();
+    }
+
+    private void RefreshComparisons()
+    {
+        var field = StatisticsTemplateData.QueryFields(CaptureQuery()).FirstOrDefault(f => f.Key == FilterFieldBox.SelectedValue as string);
+        var options = field?.Numeric == true ? Comparisons :
+            Comparisons.Where(c => c.Key is not (StatComparison.AtLeast or StatComparison.AtMost)).ToArray();
+        SetChoices(ComparisonBox, options, ComparisonBox.SelectedValue is StatComparison value ? value : StatComparison.Equal);
     }
 
     private void UpdateFilterValues()
@@ -203,6 +286,7 @@ public partial class StatisticsTemplatesWindow : Window
         FilterValueBox.ItemsSource = (FilterFieldBox.SelectedValue as string) switch
         {
             "check" => Enum.GetNames<RuleCheck>(),
+            "source" => Sources.Select(source => source.Name).ToArray(),
             "player" or "target" => run?.Players.Select(player => player.Name).ToArray(),
             "agent" or "targetAgent" => run?.Players.Select(player => player.Agent).Distinct().ToArray(),
             "role" or "targetRole" => Enum.GetValues<PlayerRole>().Select(StatisticsTemplateData.RoleLabel).ToArray(),
@@ -218,10 +302,12 @@ public partial class StatisticsTemplatesWindow : Window
 
     private void RefreshFilters()
     {
-        if (SourceBox.SelectedValue is not StatSource source) return;
+        if (SourceBox.SelectedValue is not StatSource) return;
+        var fields = StatisticsTemplateData.QueryFields(CaptureQuery());
+        FilterSummary.Text = filters.Count == 0 ? "All rows are included." : "A row must match each filter below.";
         FilterList.ItemsSource = filters.Select(filter =>
         {
-            string field = StatisticsTemplateData.Fields(source).First(f => f.Key == filter.Field).Name;
+            string field = fields.First(f => f.Key == filter.Field).Name;
             string comparison = Comparisons.First(c => c.Key == filter.Comparison).Name.ToLowerInvariant();
             return $"{field} · {comparison} {filter.Value}".TrimEnd();
         }).ToArray();
@@ -229,14 +315,14 @@ public partial class StatisticsTemplatesWindow : Window
 
     private void AddFilter_Click(object sender, RoutedEventArgs e)
     {
-        if (FilterFieldBox.SelectedValue is not string field || SourceBox.SelectedValue is not StatSource source ||
+        if (FilterFieldBox.SelectedValue is not string field || SourceBox.SelectedValue is not StatSource ||
             ComparisonBox.SelectedValue is not StatComparison comparison) return;
 
         string value = comparison is StatComparison.Present or StatComparison.Missing ? "" : FilterValueBox.Text.Trim();
         var filter = new StatFilter(field, comparison, value);
         try
         {
-            StatisticsTemplateData.Validate(new StatTemplate { Source = source, Operation = StatOperation.Count, Filters = [filter] });
+            StatisticsTemplateData.ValidateFilter(StatisticsTemplateData.QueryFields(CaptureQuery()), filter);
             filters.Add(filter);
             FilterValueBox.Text = "";
             RefreshFilters();
@@ -254,15 +340,54 @@ public partial class StatisticsTemplatesWindow : Window
         DraftChanged();
     }
 
-    private static Draft SavedDraft(StatTemplate template) => new(template, template.GamesPerBlock.ToString());
+    private void PopulateColumns(StatTemplate query, IReadOnlyList<StatField> fields)
+    {
+        var columns = chosenColumns ?? StatisticsTemplateData.DefaultColumns(query);
+        ColumnChoices.Children.Clear();
+        foreach (var field in fields)
+        {
+            var check = ChoiceCheck(field.Name, field.Key, columns.Contains(field.Key));
+            check.Checked += Column_Changed;
+            check.Unchecked += Column_Changed;
+            ColumnChoices.Children.Add(check);
+        }
+    }
+
+    private void Column_Changed(object sender, RoutedEventArgs e)
+    {
+        if (updating || sender is not CheckBox { Tag: string key } check) return;
+        var columns = chosenColumns ?? StatisticsTemplateData.DefaultColumns(CaptureQuery());
+        chosenColumns = check.IsChecked == true ? columns.Append(key).Distinct().ToArray() : columns.Where(column => column != key).ToArray();
+        DraftChanged();
+    }
+
+    private void DefaultColumns_Click(object sender, RoutedEventArgs e) => ChooseColumns(null);
+    private void AllColumns_Click(object sender, RoutedEventArgs e) =>
+        ChooseColumns(StatisticsTemplateData.QueryFields(CaptureQuery()).Select(field => field.Key).ToArray());
+
+    private void ChooseColumns(string[]? columns)
+    {
+        chosenColumns = columns;
+        var query = CaptureQuery();
+        PopulateColumns(query, StatisticsTemplateData.QueryFields(query));
+        DraftChanged();
+    }
+
+    private static Draft SavedDraft(StatTemplate template) => new(template, template.GamesPerBlock.ToString(),
+        template.FirstGame.HasValue || template.LastGame.HasValue, template.FirstGame?.ToString() ?? "", template.LastGame?.ToString() ?? "");
 
     private Draft CurrentDraft()
     {
         var saved = templates[selected];
+        var query = CaptureQuery();
+        bool limit = LimitGamesCheck.IsChecked == true;
         var draft = saved with
         {
             Name = NameBox.Text,
-            Source = (StatSource)SourceBox.SelectedValue,
+            Mode = query.Mode,
+            Source = query.Source,
+            AdditionalSources = saved.AdditionalSources.SequenceEqual(query.AdditionalSources) ? saved.AdditionalSources : query.AdditionalSources,
+            Columns = saved.Columns != null && chosenColumns != null && saved.Columns.SequenceEqual(chosenColumns) ? saved.Columns : chosenColumns,
             Metric = MetricBox.SelectedValue as string ?? "",
             Operation = (StatOperation)OperationBox.SelectedValue,
             GroupBy = GroupBox.SelectedValue as string ?? "",
@@ -270,7 +395,7 @@ public partial class StatisticsTemplatesWindow : Window
             View = (StatView)ViewBox.SelectedValue,
             Filters = saved.Filters.SequenceEqual(filters) ? saved.Filters : filters.ToArray()
         };
-        return new(draft, BlockBox.Text);
+        return new(draft, BlockBox.Text, limit, limit ? FirstGameBox.Text : "", limit ? LastGameBox.Text : "");
     }
 
     private bool HasCurrentDraft() => selected >= 0 && CurrentDraft() != SavedDraft(templates[selected]);
@@ -291,14 +416,31 @@ public partial class StatisticsTemplatesWindow : Window
         {
             if (!int.TryParse(draft.BlockSize, out int blockSize) || blockSize < 1)
             {
-                if (BlockPanel.Visibility == Visibility.Visible) throw new InvalidDataException("Games per block must be a positive whole number.");
+                if (draft.Template.Mode == StatMode.Summary && (draft.Template.GroupBy == "gameBlock" || draft.Template.SeriesBy == "gameBlock") ||
+                    draft.Template.Mode == StatMode.Rows && (draft.Template.Columns?.Contains("gameBlock") == true ||
+                        draft.Template.Filters.Any(filter => filter.Field == "gameBlock")))
+                    throw new InvalidDataException("Games per block must be a positive whole number.");
                 blockSize = draft.Template.GamesPerBlock;
             }
-            template = draft.Template with { Name = draft.Template.Name.Trim(), GamesPerBlock = blockSize };
+            int? firstGame = draft.LimitGames ? ReadGameNumber(draft.FirstGame) : null;
+            int? lastGame = draft.LimitGames ? ReadGameNumber(draft.LastGame) : null;
+            if (draft.LimitGames && firstGame == null && lastGame == null)
+                throw new InvalidDataException("Enter a first game, a last game, or both.");
+            template = draft.Template with
+            {
+                Name = draft.Template.Name.Trim(), GamesPerBlock = blockSize, FirstGame = firstGame, LastGame = lastGame
+            };
             StatisticsTemplateData.Validate(template);
             return true;
         }
         catch (InvalidDataException ex) { Status.Text = ex.Message; return false; }
+    }
+
+    private static int? ReadGameNumber(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        if (int.TryParse(text, out int value) && value > 0) return value;
+        throw new InvalidDataException("Game numbers must be positive whole numbers.");
     }
 
     private void Template_Changed(object sender, SelectionChangedEventArgs e)
@@ -316,7 +458,7 @@ public partial class StatisticsTemplatesWindow : Window
         if (template != saved)
         {
             templates[selected] = template;
-            if (preview != null) results[selected] = preview.Rows;
+            if (preview != null) results[selected] = preview with { Template = template };
             else results.Remove(selected);
             edited = true;
         }
@@ -338,6 +480,8 @@ public partial class StatisticsTemplatesWindow : Window
         templates.Add(new StatTemplate { Name = $"New statistic {templates.Count + 1}" });
         edited = true;
         ShowSelection(templates.Count - 1);
+        BuilderTabs.SelectedIndex = 0;
+        NameBox.Focus();
     }
 
     private void Duplicate_Click(object sender, RoutedEventArgs e)
@@ -415,49 +559,53 @@ public partial class StatisticsTemplatesWindow : Window
         (StatTemplate template, int index)[] jobs = all
             ? templates.Select((template, index) => (template, index)).ToArray()
             : [(draft ?? templates[selected], selected)];
-        busy = true;
-        RefreshControls();
-        Status.Text = $"Calculating {jobs.Length:N0} templates…";
-        try
+        await Execute($"Calculating {jobs.Length:N0} templates…", "Calculation failed", () => jobs.Select(job =>
         {
-            var computed = await Task.Run(() => jobs.Select(job =>
-                (job.index, Rows: StatisticsTemplateData.Evaluate(run, job.template, cancellation.Token))).ToArray());
-            if (closed) return;
-            preview = draft == null ? null : new DraftPreview(draft, computed[0].Rows);
+            var template = job.template;
+            var result = template.Mode == StatMode.Rows
+                ? new Result(template, null, StatisticsTemplateData.ReadRowsPage(run, template, 0, null, cancellation.Token))
+                : new Result(template, StatisticsTemplateData.Evaluate(run, template, cancellation.Token), null);
+            return (job.index, result);
+        }).ToArray(), computed =>
+        {
+            preview = draft == null ? null : computed[0].result;
             if (preview == null)
-                foreach (var item in computed) results[item.index] = item.Rows;
+                foreach (var item in computed) results[item.index] = item.result;
             ShowResult();
             Status.Text = all ? $"Calculated {computed.Length:N0} saved templates. Select one to view its results." :
-                computed[0].Rows.Length == 0 ? "There are no samples for this metric and these filters." :
-                $"Result rows: {computed[0].Rows.Length:N0}.";
-        }
-        catch (OperationCanceledException) when (closed) { }
-        catch (Exception ex)
-        {
-            if (!closed) Status.Text = $"Calculation failed. {ex.Message}";
-        }
-        finally
-        {
-            busy = false;
-            if (closed) cancellation.Dispose();
-            else RefreshControls();
-        }
+                computed[0].result.Count == 0 ? "The selection has no matching data." :
+                $"Result rows: {computed[0].result.Count:N0}.";
+        });
     }
+
+    private Result? CurrentResult() => preview ?? results.GetValueOrDefault(selected);
 
     private void ShowResult()
     {
         ResultGrid.ItemsSource = null;
+        RawGrid.ItemsSource = null;
+        RawPanel.Visibility = Visibility.Collapsed;
+        ResultGrid.Visibility = Visibility.Visible;
         ChartHost.Content = null;
+        ChartTab.Visibility = Visibility.Visible;
         ChartTab.IsEnabled = false;
         PreviewTabs.SelectedItem = TableTab;
-        var rows = preview?.Rows ?? results.GetValueOrDefault(selected);
-        if (rows == null)
+        var result = CurrentResult();
+        if (result == null)
         {
             ResultHeading.Text = selected < 0 ? "Select or create a template" : "Template results";
             return;
         }
-        var template = preview?.Template ?? templates[selected];
+        var template = result.Template;
         string title = preview == null ? template.Name : $"{template.Name} · Draft preview";
+        if (result.Page is { } page)
+        {
+            ChartTab.Visibility = Visibility.Collapsed;
+            ShowRowsPage(page);
+            ResultHeading.Text = page.TotalRows == 0 ? $"{title} · no matching rows" : title;
+            return;
+        }
+        var rows = result.Summary!;
         ResultHeading.Text = rows.Length > 0 ? title : $"{title} · " +
             (template.Source == StatSource.Rules || template.Metric == "ppoWrites" ? "no verified cases for this selection" : "no samples");
         var fields = StatisticsTemplateData.Fields(template.Source);
@@ -472,6 +620,91 @@ public partial class StatisticsTemplatesWindow : Window
         ChartTab.IsEnabled = true;
         ChartHost.Content = CreateChart(template, rows, (string)GroupColumn.Header, (string)SeriesColumn.Header);
         PreviewTabs.SelectedItem = ChartTab;
+    }
+
+    private void ShowRowsPage(StatRowsPage page)
+    {
+        RawPanel.Visibility = Visibility.Visible;
+        ResultGrid.Visibility = Visibility.Collapsed;
+        RawGrid.Columns.Clear();
+        for (int i = 0; i < page.Columns.Length; i++)
+        {
+            var field = page.Columns[i];
+            var binding = new Binding($"[{i}]") { TargetNullValue = "—", FallbackValue = "—" };
+            if (field.Numeric) binding.StringFormat = "0.####";
+            RawGrid.Columns.Add(new DataGridTextColumn
+            {
+                Header = field.Name, Binding = binding, MinWidth = 72, MaxWidth = 320,
+                Width = field.Numeric ? DataGridLength.SizeToHeader : DataGridLength.Auto
+            });
+        }
+        RawGrid.ItemsSource = page.Rows;
+        RowPageBox.Text = (page.Index + 1).ToString();
+        long start = page.Index * StatRowsPage.PageSize;
+        RowPageStatus.Text = page.TotalRows == 0 ? "0 rows" : $"Rows {start + 1:N0}–{start + page.Rows.Length:N0} of {page.TotalRows:N0}" +
+            $" · Page {page.Index + 1:N0} of {page.PageCount:N0}";
+    }
+
+    private async void PreviousRows_Click(object sender, RoutedEventArgs e) => await MovePage((CurrentResult()?.Page?.Index ?? 0) - 1);
+    private async void NextRows_Click(object sender, RoutedEventArgs e) => await MovePage((CurrentResult()?.Page?.Index ?? 0) + 1);
+    private async void GoRows_Click(object sender, RoutedEventArgs e)
+    {
+        if (long.TryParse(RowPageBox.Text, out long page) && page > 0) await MovePage(page - 1);
+        else Status.Text = "Enter a positive page number.";
+    }
+
+    private async Task MovePage(long index)
+    {
+        if (busy || run == null || CurrentResult() is not { Page: { } page } result) return;
+        if (index < 0 || index >= page.PageCount)
+        {
+            Status.Text = $"Choose a page from 1 to {page.PageCount:N0}.";
+            return;
+        }
+        await Execute($"Loading page {index + 1:N0}…", "Could not load page",
+            () => StatisticsTemplateData.ReadRowsPage(run, result.Template, index, page.TotalRows, cancellation.Token), next =>
+            {
+                var updated = result with { Page = next };
+                if (preview != null) preview = updated;
+                else results[selected] = updated;
+                ShowResult();
+                Status.Text = $"Result rows: {next.TotalRows:N0}.";
+            });
+    }
+
+    private async void ExportRows_Click(object sender, RoutedEventArgs e)
+    {
+        if (busy || run == null || CurrentResult() is not { Page.TotalRows: > 0 } result) return;
+        var dialog = new SaveFileDialog { Filter = "CSV (*.csv)|*.csv", FileName = "statistics-rows.csv", AddExtension = true };
+        if (dialog.ShowDialog(this) != true) return;
+        await Execute("Exporting all matching rows…", "Could not export rows", () =>
+        {
+            StatisticsTemplateData.WriteRowsCsv(run, result.Template, dialog.FileName, cancellation.Token);
+            return Path.GetFileName(dialog.FileName);
+        }, name => Status.Text = $"Saved all matching rows to {name}.");
+    }
+
+    private async Task Execute<T>(string working, string error, Func<T> compute, Action<T> complete)
+    {
+        busy = true;
+        RefreshControls();
+        Status.Text = working;
+        try
+        {
+            var value = await Task.Run(compute);
+            if (!closed) complete(value);
+        }
+        catch (OperationCanceledException) when (closed) { }
+        catch (Exception ex)
+        {
+            if (!closed) Status.Text = $"{error}. {ex.Message}";
+        }
+        finally
+        {
+            busy = false;
+            if (closed) cancellation.Dispose();
+            else RefreshControls();
+        }
     }
 
     private static Visibility Visible(bool shown) => shown ? Visibility.Visible : Visibility.Collapsed;
