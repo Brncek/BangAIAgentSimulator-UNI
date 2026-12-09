@@ -1,5 +1,6 @@
 ﻿import os
 from collections import deque
+from tempfile import NamedTemporaryFile
 
 import numpy as np
 import torch
@@ -19,6 +20,8 @@ LR          = 3e-4
 ENT_COEF    = 0.01
 VF_COEF     = 0.5
 MAX_GRAD    = 0.5
+AVG_WINDOW  = 200
+BEST_MARGIN = 0.05
 
 
 # ── network ───────────────────────────────────────────────────────────────────
@@ -128,12 +131,12 @@ class pyAgent:
         self._my_role      = -1
         self._is_eval      = False
         self._update_count = 0
-        self._rewards      = []   # terminal reward per game (for GUI graphs)
-        self._training_rewards = deque(maxlen=100)
+        self._rewards      = []   # chronological training and evaluation rewards for the GUI
+        self._training_rewards = deque(maxlen=AVG_WINDOW)
 
         self._save_path      = None
         self._load_path      = None   # remembered for lazy load
-        self._last_reward_avg = 0.0   # best rolling-avg seen so far
+        self._best_reward_total = -float("inf")
         self._verification = [0] * 7
         self._verification_enabled = True
 
@@ -151,6 +154,8 @@ class pyAgent:
                 print(f"[PPO] loaded model from {self._load_path}")
             except Exception as e:
                 print(f"[PPO] load failed: {e}")
+        elif self._load_path:
+            print(f"[PPO] load path not found: {self._load_path}")
 
     # ── IAgent interface ──────────────────────────────────────────────────────
 
@@ -220,10 +225,7 @@ class pyAgent:
             if self._buffer.is_ready():
                 self._update()
             self._training_rewards.append(reward)
-            if self._save_path:
-                avg = sum(self._training_rewards) / len(self._training_rewards)
-                if avg > self._last_reward_avg and self.Save(self._save_path):
-                    self._last_reward_avg = avg
+            self._autosave()
         self._record_evaluation(eval_before)
 
     def _buffer_counters(self):
@@ -273,18 +275,40 @@ class pyAgent:
         destination = path or None
         if destination != self._save_path:
             self._save_path = destination
-            self._last_reward_avg = 0.0
+            self._best_reward_total = -float("inf")
+
+    def _autosave(self):
+        if self._save_path is None or len(self._training_rewards) < AVG_WINDOW:
+            return
+        # Compare totals for the fixed-size window to avoid rounding the averages.
+        total = sum(self._training_rewards)
+        if total > self._best_reward_total + BEST_MARGIN * AVG_WINDOW and self.Save(self._save_path):
+            self._best_reward_total = total
+            print(f"[PPO] best training reward average over {AVG_WINDOW} games: {total / AVG_WINDOW:.3f}")
 
     def Save(self, path: str) -> bool:
         if self._is_eval or not path or self._policy is None:
             return False
+        temporary_path = None
         try:
-            torch.save(self._policy.state_dict(), path)
+            # Use the destination directory so replacement stays on the same filesystem.
+            with NamedTemporaryFile(dir=os.path.dirname(os.path.abspath(path)),
+                                    prefix=".ppo-", suffix=".tmp", delete=False) as checkpoint:
+                temporary_path = checkpoint.name
+                torch.save(self._policy.state_dict(), checkpoint)
+            os.replace(temporary_path, path)
+            temporary_path = None
             print(f"[PPO] saved model to {path}")
             return True
         except Exception as e:
             print(f"[PPO] save failed: {e}")
             return False
+        finally:
+            if temporary_path is not None:
+                try:
+                    os.unlink(temporary_path)
+                except OSError as e:
+                    print(f"[PPO] temporary checkpoint cleanup failed: {e}")
 
     def Load(self, path: str):
         self._load_path = path
