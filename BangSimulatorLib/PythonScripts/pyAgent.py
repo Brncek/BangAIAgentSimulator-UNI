@@ -136,6 +136,7 @@ class pyAgent:
 
         self._save_path      = None
         self._load_path      = None   # remembered for lazy load
+        self._last_saved_update = 0
         self._best_reward_total = -float("inf")
         self._verification = [0] * 7
         self._verification_enabled = True
@@ -275,14 +276,26 @@ class pyAgent:
         destination = path or None
         if destination != self._save_path:
             self._save_path = destination
+            self._last_saved_update = 0
             self._best_reward_total = -float("inf")
 
     def _autosave(self):
-        if self._save_path is None or len(self._training_rewards) < AVG_WINDOW:
+        if self._save_path is None or self._update_count == 0:
+            return
+
+        # Save path is the latest trained policy, even when the score plateaus.
+        if self._last_saved_update != self._update_count and self.Save(self._save_path):
+            self._last_saved_update = self._update_count
+
+        if len(self._training_rewards) < AVG_WINDOW:
             return
         # Compare totals for the fixed-size window to avoid rounding the averages.
         total = sum(self._training_rewards)
-        if total > self._best_reward_total + BEST_MARGIN * AVG_WINDOW and self.Save(self._save_path):
+        if total <= self._best_reward_total + BEST_MARGIN * AVG_WINDOW:
+            return
+
+        base, extension = os.path.splitext(self._save_path)
+        if self.Save(f"{base}.best{extension}"):
             self._best_reward_total = total
             print(f"[PPO] best training reward average over {AVG_WINDOW} games: {total / AVG_WINDOW:.3f}")
 

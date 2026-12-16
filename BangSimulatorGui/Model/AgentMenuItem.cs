@@ -1,4 +1,8 @@
 ﻿using System.Windows;
+using System.IO;
+using System.Net.Http;
+using System.Text.Json;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using BangSimulatorGui.Other;
@@ -6,6 +10,7 @@ using BangSimulatorLib.Agent;
 using BangSimulatorLib.Game;
 using BangSimulatorLib.Statistics;
 using Microsoft.Win32;
+using OllamaSharp.Models.Exceptions;
 using ScottPlot.Colormaps;
 
 namespace BangSimulatorGui.Model
@@ -25,7 +30,9 @@ namespace BangSimulatorGui.Model
         private TextBox ollamaUrl = new();
 
         private StackPanel ollamaModelPanel = new();
-        private TextBox ollamaModel = new();
+        private readonly ComboBox ollamaModel = new() { IsEditable = true, IsTextSearchEnabled = false };
+        private readonly TextBlock ollamaModelStatus = new() { TextWrapping = TextWrapping.Wrap, Width = 194 };
+        private CancellationTokenSource? ollamaLookup;
 
         private StackPanel savePathPanel = new();
         private TextBox savePathBox = new();
@@ -134,12 +141,14 @@ namespace BangSimulatorGui.Model
             //----------------------------------------------------------------
 
             var ollamaPath = new TextBlock();
-            ollamaPath.Text = "Ollama url";
+            ollamaPath.Text = "Ollama URL";
             ollamaPath.Width = 75;
 
             ollamaUrl.Width = 120;
 
-            ollamaUrl.Text = "http://localhost:11434";
+            ollamaUrl.Text = OllamaAgent.DefaultUrl;
+            AutomationProperties.SetName(ollamaUrl, "Ollama server URL");
+            ollamaUrl.TextChanged += async (_, _) => await RefreshOllamaModelsAsync();
 
             ollamaUrlPanel.Children.Add(ollamaPath);
             ollamaUrlPanel.Children.Add(ollamaUrl);
@@ -153,13 +162,32 @@ namespace BangSimulatorGui.Model
             ollamaModelLabel.Text = "Model";
             ollamaModelLabel.Width = 75;
 
-            ollamaModel.Width = 120;
+            ollamaModel.Width = 170;
+            ollamaModel.ToolTip = "Choose a model from the server or enter its exact name.";
+            AutomationProperties.SetName(ollamaModel, "Ollama model");
+            var refreshModels = new Button
+            {
+                Content = "↻", Width = 28, Padding = new Thickness(0),
+                Margin = new Thickness(4, 0, 0, 0), ToolTip = "Reload models from the Ollama server"
+            };
+            AutomationProperties.SetName(refreshModels, "Reload Ollama models");
+            refreshModels.Click += async (_, _) => await RefreshOllamaModelsAsync(debounce: false);
 
-            ollamaModelPanel.Children.Add(ollamaModelLabel);
-            ollamaModelPanel.Children.Add(ollamaModel);
+            var modelRow = new StackPanel { Orientation = Orientation.Horizontal };
+            modelRow.Children.Add(ollamaModelLabel);
+            modelRow.Children.Add(ollamaModel);
+            modelRow.Children.Add(refreshModels);
+            ollamaModelPanel.Orientation = Orientation.Vertical;
+            ollamaModelStatus.Margin = new Thickness(75, 4, 0, 0);
+            ollamaModelStatus.HorizontalAlignment = HorizontalAlignment.Left;
+            AutomationProperties.SetLiveSetting(ollamaModelStatus, AutomationLiveSetting.Polite);
+            ollamaModelPanel.Children.Add(modelRow);
+            ollamaModelPanel.Children.Add(ollamaModelStatus);
 
             ollamaModelPanel.Visibility = Visibility.Collapsed;
             this.Children.Add(ollamaModelPanel);
+            Loaded += async (_, _) => await RefreshOllamaModelsAsync();
+            Unloaded += (_, _) => CancelOllamaLookup();
 
             //----------------------------------------------------------------
 
@@ -336,7 +364,7 @@ namespace BangSimulatorGui.Model
                 case AgentType.NetDQN:
                     agent = new DQNAgentNet(); break;
                 case AgentType.Ollama:
-                    agent = new OllamaAgent(ollamaUrl.Text, ollamaModel.Text); break; 
+                    agent = new OllamaAgent(ollamaUrl.Text, ollamaModel.Text, terminalPrint); break;
                 default: agent = new RandomAgent(); break;
             }
 
@@ -460,12 +488,70 @@ namespace BangSimulatorGui.Model
             {
                 ollamaModelPanel.Visibility = Visibility.Visible;
                 ollamaUrlPanel.Visibility = Visibility.Visible;
+                _ = RefreshOllamaModelsAsync();
             }
             else
             {
+                CancelOllamaLookup();
                 ollamaModelPanel.Visibility = Visibility.Collapsed;
                 ollamaUrlPanel.Visibility = Visibility.Collapsed;
             }
+        }
+
+        private void CancelOllamaLookup()
+        {
+            ollamaLookup?.Cancel();
+            ollamaLookup = null;
+        }
+
+        private async Task RefreshOllamaModelsAsync(bool debounce = true)
+        {
+            CancelOllamaLookup();
+            if (!IsLoaded || ollamaModelPanel.Visibility != Visibility.Visible) return;
+
+            string url = ollamaUrl.Text.Trim();
+            SetOllamaModels([]);
+            if (url.Length == 0)
+            {
+                ollamaModelStatus.Text = "Enter a server URL to list models.";
+                return;
+            }
+
+            using var lookup = new CancellationTokenSource();
+            ollamaLookup = lookup;
+            ollamaModelStatus.Text = "Loading models…";
+            try
+            {
+                if (debounce) await Task.Delay(TimeSpan.FromMilliseconds(350), lookup.Token);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lookup.Token);
+                timeout.CancelAfter(TimeSpan.FromSeconds(5));
+                string[] models = await OllamaAgent.ListModelsAsync(url, timeout.Token);
+                lookup.Token.ThrowIfCancellationRequested();
+                SetOllamaModels(models);
+                ollamaModelStatus.Text = models.Length == 0 ? "No models returned. Enter a name manually." : "";
+            }
+            catch (OperationCanceledException) when (lookup.IsCancellationRequested) { }
+            catch (ArgumentException)
+            {
+                if (!lookup.IsCancellationRequested)
+                    ollamaModelStatus.Text = "Enter a valid HTTP or HTTPS server URL.";
+            }
+            catch (Exception ex) when (ex is HttpRequestException or OllamaException or IOException or JsonException or OperationCanceledException)
+            {
+                if (!lookup.IsCancellationRequested)
+                    ollamaModelStatus.Text = "Could not load models. Enter a name manually or retry.";
+            }
+            finally
+            {
+                if (ReferenceEquals(ollamaLookup, lookup)) ollamaLookup = null;
+            }
+        }
+
+        private void SetOllamaModels(string[] models)
+        {
+            string text = ollamaModel.Text;
+            ollamaModel.ItemsSource = models;
+            ollamaModel.Text = text;
         }
     }
 }
