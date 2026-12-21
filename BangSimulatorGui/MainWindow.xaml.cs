@@ -84,7 +84,7 @@ namespace BangSimulatorGui
             List<int> selected = [1, 2, 2, 3, 0];
 
 
-            for (int i = 0; i < 7; i++)
+            for (int i = 0; i < GameEngine.MaxPlayers; i++)
             {
                 var agentMenu = new AgentMenuItem($"Agent {i + 1}");
                 agentSettings.Add( agentMenu );

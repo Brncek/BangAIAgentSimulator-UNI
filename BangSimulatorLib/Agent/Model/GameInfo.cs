@@ -37,7 +37,8 @@ namespace BangSimulatorLib.Agent.Model
 
         public DeckMemory[] DeckMemory { get; set; } = [];
 
-        public int NumTargets => GamePlayerLifes.Length + 2;
+        // The encoded action indices are shared by every supported roster size.
+        public int NumTargets => GameEngine.MaxPlayers + 2;
         public const int MaxCardChoices = 8;
         public int EndTurnIndex => Enum.GetValues<CardBangType>().Length * NumTargets;
         public int ActionSpaceSize => EndTurnIndex + 1 + MaxCardChoices;
@@ -46,42 +47,48 @@ namespace BangSimulatorLib.Agent.Model
 
         public (float[] State, float[] Mask) Encode()
         {
+            const int playerSlots = GameEngine.MaxPlayers;
+            int playerCount = GamePlayerLifes.Length;
+            if (playerCount > playerSlots)
+                throw new InvalidOperationException($"The observation supports at most {playerSlots} players.");
             List<float> features = [];
 
             features.AddRange(OneHot((int)PlayerRole, 0, Enum.GetValues(typeof(PlayerRole)).Length - 1));
-            features.AddRange(GamePlayerLifes.Select((life, id) => NormalizeLife(life, id)));
+            // Unoccupied player IDs have zero life, no table cards or revealed role.
+            for (int id = 0; id < playerSlots; id++)
+                features.Add(NormalizeLife(GamePlayerLifes.ElementAtOrDefault(id), id));
 
-            features.AddRange(OneHot(ScherifId, 0, GamePlayerLifes.Length - 1));
+            features.AddRange(OneHot(ScherifId, 0, playerSlots - 1));
 
             //---REACTION CONTEXT
             // The source id and card type tell an agent who initiated an
             // interaction and what it is responding to (for example, a Duel).
-            int playerCount = GamePlayerLifes.Length;
             int cardTypeCount = Enum.GetValues(typeof(CardBangType)).Length;
 
-            features.AddRange(OneHot(CardFromId, -1, playerCount - 1));
+            features.AddRange(OneHot(CardFromId, -1, playerSlots - 1));
             features.Add(ReactingToCard != null ? 1f : 0f);
             features.AddRange(OneHot(
                 ReactingToCard == null ? -1 : (int)ReactingToCard.Type,
                 0,
                 cardTypeCount - 1));
 
-            features.AddRange(OneHot(SelfPlayerId, 0, playerCount - 1));
-            features.AddRange(OneHot(SelfSeatIndex, 0, playerCount - 1));
+            features.AddRange(OneHot(SelfPlayerId, 0, playerSlots - 1));
+            features.AddRange(OneHot(SelfSeatIndex, 0, playerSlots - 1));
             features.Add(NormalizeLife(PlayerHelth, SelfPlayerId));
             // Negative raw life matters during a rescue, e.g. after Dynamite.
             features.Add(Decision == DecisionKind.SaveLife
                 ? Math.Clamp((1f - PlayerHelth) / 3f, 0f, 1f) : 0f);
             features.AddRange(EncodeCardCounts(Hand, cardTypeCount));
             int blueTypeCount = (int)CardBangType.Bang;
-            for (int i = 0; i < playerCount; i++)
+            for (int i = 0; i < playerSlots; i++)
             {
-                int occupant = i < SeatOrder.Length ? SeatOrder[i] : -1;
-                features.AddRange(OneHot(occupant, 0, playerCount - 1));
+                int occupant = i < playerCount && i < SeatOrder.Length ? SeatOrder[i] : -1;
+                features.AddRange(OneHot(occupant, 0, playerSlots - 1));
             }
-            for (int id = 0; id < playerCount; id++)
+            for (int id = 0; id < playerSlots; id++)
             {
-                var cards = id < CardsInPlayByPlayer.Length ? CardsInPlayByPlayer[id] : Array.Empty<Card>();
+                var cards = id < playerCount && id < CardsInPlayByPlayer.Length
+                    ? CardsInPlayByPlayer[id] : Array.Empty<Card>();
                 features.AddRange(EncodeCardCounts(cards, blueTypeCount));
             }
 
@@ -96,7 +103,7 @@ namespace BangSimulatorLib.Agent.Model
                 int cardValueCount = Enum.GetValues(typeof(CardValue)).Length;
                 int cardSuitCount = Enum.GetValues(typeof(CardSuit)).Length;
 
-                int eventSize = 1 + cardTypeCount + playerCount
+                int eventSize = 1 + cardTypeCount + playerSlots
                                 + NumTargets + cardValueCount + cardSuitCount;
 
                 var recentMemory = (DeckMemory ?? Array.Empty<DeckMemory>())
@@ -120,8 +127,8 @@ namespace BangSimulatorLib.Agent.Model
 
                     features.Add(1f); // This memory slot contains an event.
                     features.AddRange(OneHot((int)item.plaied.Type, 0, cardTypeCount - 1));
-                    features.AddRange(OneHot(item.pId, 0, playerCount - 1));
-                    features.AddRange(OneHot(item.targetId, -2, playerCount - 1));
+                    features.AddRange(OneHot(item.pId, 0, playerSlots - 1));
+                    features.AddRange(OneHot(item.targetId, -2, playerSlots - 1));
                     features.AddRange(OneHot((int)item.plaied.Value, 0, cardValueCount - 1));
                     features.AddRange(OneHot((int)item.plaied.Suit, 0, cardSuitCount - 1));
                 }
@@ -129,9 +136,9 @@ namespace BangSimulatorLib.Agent.Model
 
             features.AddRange(OneHot((int)Decision, 0, Enum.GetValues<DecisionKind>().Length - 1));
             int roleCount = Enum.GetValues<PlayerRole>().Length;
-            for (int seat = 0; seat < playerCount; seat++)
+            for (int id = 0; id < playerSlots; id++)
             {
-                var role = seat < DeadPlayerRoles.Length ? DeadPlayerRoles[seat] : null;
+                var role = id < playerCount && id < DeadPlayerRoles.Length ? DeadPlayerRoles[id] : null;
                 features.AddRange(OneHot(role.HasValue ? (int)role.Value : -1, 0, roleCount - 1));
             }
             for (int i = 0; i < MaxCardChoices; i++)
@@ -191,7 +198,7 @@ namespace BangSimulatorLib.Agent.Model
                 foreach (var t in action.PotencialTargets)
                 {
                     int slot = TargetSlot(t);
-                    if (slot < 0 || slot >= NumTargets) continue;
+                    if (slot < 0 || t >= GamePlayerLifes.Length || slot >= NumTargets) continue;
                     mask[ActionIndex(action.PlayedCard.Type, t)] = 1f;
                 }
             }
@@ -234,6 +241,8 @@ namespace BangSimulatorLib.Agent.Model
             if (index < 0 || index > EndTurnIndex)
                 throw new InvalidOperationException($"Action index {index} is out of range.");
             var (type, target, _) = DecodeAction(index);
+            if (target >= GamePlayerLifes.Length)
+                throw new InvalidOperationException($"Action index {index} targets an unoccupied player ID.");
             var action = AvanableActions.FirstOrDefault(a => a.PlayedCard?.Type == type && a.PotencialTargets.Contains(target))
                 ?? throw new InvalidOperationException($"Action index {index} is not offered.");
             return new AgentAction { PlayedCard = action.PlayedCard, target = target };

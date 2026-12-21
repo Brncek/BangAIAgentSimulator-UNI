@@ -12,6 +12,8 @@ namespace BangSimulatorLib.Game
 
     public class GameEngine
     {
+        public const int MaxPlayers = 7;
+
         public Player[] Players { get; set; } = [];
         public Deck Deck { get; set; }
         private Player[] previousSeating = [];
@@ -46,7 +48,7 @@ namespace BangSimulatorLib.Game
         private static Player[] CreatePlayers(IAgent[] agents)
         {
             var roles = StandardRoles(agents.Length) ??
-                throw new ArgumentException("Number of agents must be between 4 and 7.", nameof(agents));
+                throw new ArgumentException($"Number of agents must be between 4 and {MaxPlayers}.", nameof(agents));
             return agents.Select((agent, index) => new Player(roles[index], agent)).ToArray();
         }
 
@@ -55,7 +57,7 @@ namespace BangSimulatorLib.Game
             4 => [PlayerRole.Sheriff, PlayerRole.Bandit, PlayerRole.Bandit, PlayerRole.Renegade],
             5 => [.. StandardRoles(4)!, PlayerRole.Deputy],
             6 => [.. StandardRoles(5)!, PlayerRole.Bandit],
-            7 => [.. StandardRoles(6)!, PlayerRole.Deputy],
+            MaxPlayers => [.. StandardRoles(6)!, PlayerRole.Deputy],
             _ => null
         };
 
@@ -64,7 +66,7 @@ namespace BangSimulatorLib.Game
             var actual = roles.ToArray();
             var expected = StandardRoles(actual.Length);
             if (expected == null)
-                return "Base-game setup requires 4 to 7 players.";
+                return $"Base-game setup requires 4 to {MaxPlayers} players.";
             return actual.Order().SequenceEqual(expected.Order()) ? null :
                 $"For {actual.Length} players select one Sheriff, one Renegade, " +
                 $"{expected.Count(role => role == PlayerRole.Bandit)} Outlaws and " +

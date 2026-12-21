@@ -28,8 +28,8 @@ BEST_MARGIN = 0.05
 
 class ActorCritic(nn.Module):
     """Shared-trunk actor-critic.
-    obs_dim  – size of C# embededState vector (varies with player count)
-    n_actions – size of C# embededCardMask  (varies with player count)
+    obs_dim  – size of C# embededState vector (fixed player slots; depends on memory limit)
+    n_actions – fixed size of C# embededCardMask
     """
     def __init__(self, obs_dim: int, n_actions: int):
         super().__init__()
@@ -118,8 +118,8 @@ def compute_gae(rewards, values, dones, bootstrap_value, cutoffs=None):
 
 class pyAgent:
     def __init__(self):
-        # Network is created lazily on the first Step() call because obs_dim
-        # and n_actions depend on the player count configured in C#.
+        # Network is created lazily on the first Step() call to obtain the
+        # encoded state size for the configured card memory limit.
         self._policy    : ActorCritic   | None = None
         self._optimizer : torch.optim.Optimizer | None = None
         self._buffer    : RolloutBuffer | None = None
@@ -148,15 +148,8 @@ class pyAgent:
         self._optimizer = Adam(self._policy.parameters(), lr=LR, eps=1e-5)
         self._buffer    = RolloutBuffer(obs_dim, n_actions)
 
-        if self._load_path and os.path.exists(self._load_path):
-            try:
-                self._policy.load_state_dict(
-                    torch.load(self._load_path, weights_only=True))
-                print(f"[PPO] loaded model from {self._load_path}")
-            except Exception as e:
-                print(f"[PPO] load failed: {e}")
-        elif self._load_path:
-            print(f"[PPO] load path not found: {self._load_path}")
+        if self._load_path:
+            self._load_checkpoint(self._load_path)
 
     # ── IAgent interface ──────────────────────────────────────────────────────
 
@@ -326,12 +319,19 @@ class pyAgent:
     def Load(self, path: str):
         self._load_path = path
         if self._policy is not None:
-            try:
-                self._policy.load_state_dict(
-                    torch.load(path, weights_only=True))
-                print(f"[PPO] loaded model from {path}")
-            except Exception as e:
-                print(f"[PPO] load failed: {e}")
+            self._load_checkpoint(path)
+
+    def _load_checkpoint(self, path: str):
+        try:
+            self._policy.load_state_dict(torch.load(path, weights_only=True))
+        except Exception as e:
+            state_size = self._policy.shared[0].in_features
+            action_size = self._policy.actor.out_features
+            raise RuntimeError(
+                f"[PPO] Failed to load checkpoint {path}. Expected {state_size} state features "
+                f"and {action_size} actions. Use a matching checkpoint and memory limit."
+            ) from e
+        print(f"[PPO] loaded model from {path}")
 
     # ── PPO update ────────────────────────────────────────────────────────────
 
